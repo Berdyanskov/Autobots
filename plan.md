@@ -7,6 +7,7 @@
 示例数据（可选，如想要模仿合成的目标benchmark）
 
 ## 初步设想的系统流程
+```mermaid
 graph TD
     %% 阶段 0 到 2
     P0[0. 项目学习 Context Learning] -->|输出 project_understanding.md| P1[1. 设计阶段 Design]
@@ -37,3 +38,4 @@ graph TD
     P_Realign -->|输出 direction_patch_i.md| P_LLM_Fix[LLM 实施修复与调整 自动迭代]
     P_LLM_Fix -->|回到修复与迭代| P3_3
     P4 -->|最终数据交付| OUT[final_dataset.jsonl]
+```
