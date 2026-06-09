@@ -81,53 +81,6 @@ flowchart TB
     
     H_Pass --> P4
 
-    %% 底部说明信息（核心产物、关键原则、迭代节奏、图例）
-    subgraph BottomInfo ["全流程补充说明与关键原则"]
-        direction LR
-        
-        subgraph Artifacts ["核心产物 (全流程产出)"]
-            direction TB
-            A1["project_understanding.md (我们现在有什么)"]
-            A2["generator_design_spec.md (我们准备怎么做)"]
-            A3["review_instruction_v*.md (用什么标准评审)"]
-            A4["dataset_batch_i.jsonl (本轮数据)"]
-            A5["chunk_review_i.md (每个 chunk 评审结果)"]
-            A6["rule_check_results.json (规则检查结果)"]
-            A7["batch_review_summary.md (汇总报告)"]
-            A8["generator_patch_i.md (修复记录)"]
-            A9["direction_patch_i.md (方向调整记录)"]
-            A10["generator_vX (合成器代码与配置)"]
-            A11["final_dataset.jsonl (最终数据集)"]
-            A12["human_review_i.md (人工审核记录)"]
-        end
-
-        subgraph Rhythm ["迭代节奏 (建议)"]
-            direction TB
-            R1["• 每 1 ~ 2 小时一轮迭代循环"]
-            R2["• 小规模快速试错，及时校准方向"]
-            R3["• 持续提升数据质量与覆盖度"]
-            R4["• 直到满足质量与业务目标"]
-        end
-
-        subgraph Principles ["关键原则"]
-            direction TB
-            Pr1["✔ 短周期迭代：快速发现问题，及时校准方向"]
-            Pr2["✔ 双重质检：Agent 语义评审 + 规则确定性检查"]
-            Pr3["✔ 人机协同：LLM 自主迭代 + 人工最终把关"]
-            Pr4["✔ 全程留痕：所有决策与修改可追溯"]
-            Pr5["✔ 可复用 & 可扩展：模块化设计，支持规模化"]
-        end
-
-        subgraph Legend ["图例说明"]
-            direction TB
-            L1["➔ 流程方向"]
-            L2["-.➔ 迭代回路"]
-            L3["■ 前置准备 (0~2)"]
-            L4["■ 自动化循环 (3)"]
-            L5["■ 人工参与 (4~5)"]
-            L6["■ 修复与迭代 (回到3)"]
-        end
-    end
 ```
 
 显然，串行的P0、P1、P2使用同一个Agent即可。
