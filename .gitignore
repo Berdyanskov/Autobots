@@ -1,4 +1,29 @@
+# Claude / 本地工具
 .claude/
+
+# 早期草稿文档（不纳入版本库）
 blank_zone_for_auto_data_synthesize.md
 report_multi_agent_data_synthesize.md
 
+# 密钥与本地配置（绝不提交）
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# 运行时产物（数据集 / 评审 / 迭代）
+data/
+runs/
+experiments/
+*.log
+
+# 模型 / 缓存
+.cache/
+models/
