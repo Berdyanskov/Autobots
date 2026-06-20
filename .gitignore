@@ -27,3 +27,5 @@ experiments/
 # 模型 / 缓存
 .cache/
 models/
+
+plan/

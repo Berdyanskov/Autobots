@@ -1,0 +1,27 @@
+# 统一的「模型端点 + agent 路由」配置（可提交）。
+# 密钥 / 内网 URL 一律用 ${ENV_VAR} 引用 .env，绝不要把真实值写进本文件。
+# 由 src/cargorush/core/llm_config.py 的 get_model_for_agent(<agent>) 读取。
+
+endpoints:                          # 命名端点表（可被多个 agent 复用）
+  qwen397b:                         # 服务器部署的 Qwen3.5-397B（OpenAI 兼容接口）
+    base_url: ${QWEN397B_BASE_URL}
+    api_key:  ${QWEN397B_API_KEY}
+    model:    Qwen3.5-397B-A17B
+  openrouter_free:                  # 外部 API，备用 / 本机快速试验
+    base_url: https://openrouter.ai/api/v1
+    api_key:  ${OPENROUTER_API_KEY}
+    model:    nex-agi/nex-n2-pro:free
+
+defaults:                           # 未在 agents 中列出的 agent 用这里的端点与参数
+  endpoint: qwen397b
+  temperature: 0.0
+
+agents:                             # agent 名 -> 端点（字符串简写）或 {endpoint, 参数覆盖}
+  context_learning: qwen397b
+  # 下面是后续阶段的 agent，按需启用 / 改端点：
+  # design:          qwen397b
+  # implementation:  qwen397b
+  # chunk_review:    qwen397b
+  # aggregator:
+  #   endpoint: openrouter_free
+  #   temperature: 0.2
