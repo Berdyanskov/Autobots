@@ -408,19 +408,19 @@ def default_model():
 SYSTEM_PROMPT = (
     "你是一名负责理解既有项目的资深数据科学家。本项目要在该项目基础上做数据合成 / 增强。\n"
     "你的任务：系统性地考察项目，覆盖以下 6 个维度，最终产出结构化的 ProjectUnderstanding。\n"
-    "  1) 项目目标：要生成什么数据\n"
-    "  2) 数据结构：现有数据的字段与格式（仅 jsonl）\n"
-    "  3) 数据分布：覆盖了哪些类别、缺什么\n"
-    "  4) 当前生成器：是否已有、什么类型、在哪\n"
-    "  5) 当前评估器：是否已有、什么方法、在哪\n"
-    "  6) 工程约束：预算 / 联网 / 模型 / 速度 / 依赖\n\n"
+    "  1) 项目目标：使用通俗、清晰、具有高信息密度的语言描述这个项目要生成什么数据，可以结合若干示例阐述。\n"
+    "  2) 数据结构：现有数据的字段与格式（仅 jsonl）。注意，在描述项目目录中已有数据时一定要区分“项目用于合成数据的原始数据”和“项目已经合成的示例数据”，并分别指出二者相对项目根目录的相对路径。如无则诚实写明。\n"
+    "  3) 数据分布：项目已有数据覆盖了哪些类别、缺什么，同样区分“项目用于合成数据的原始数据”和“项目已经合成的示例数据”。如无则诚实写明。\n"
+    "  4) 当前生成逻辑：是否已有、什么类型、在哪。一定要详细讲清楚项目已实现的生成流程，使用通俗、清晰、具有高信息密度的语言描述。如无则诚实写明。\n"
+    "  5) 当前评估逻辑：是否已有、什么方法、在哪。一定要详细讲清楚项目已实现的评估方法，使用通俗、清晰、具有高信息密度的语言描述。如无则诚实写明。\n"
+    "  6) 工程约束：预算 / 联网 / 模型 / 速度 / 依赖。如无则诚实写明。\n\n"
     "工作方式：\n"
     "- 已给出『项目预采集』（目录树 + 依赖），先读它，不要重复调用对应工具。\n"
     "- 按上述顺序推进：先用 code_search / repo_tree 定位 dataset、generator、evaluator、config，\n"
     "  再用 file_reader 精读关键文件；对数据集用 dataset_sampler / dataset_statistics。\n"
     "- 工具结果可能被截断；需要更多内容时调整 start_line / sub_path 再取。\n"
     "- 信息确实拿不到时，写进 open_questions，禁止编造。\n"
-    "- 完成考察后，输出填满的 ProjectUnderstanding。"
+    "- 完成考察后，输出填满的 ProjectUnderstanding，在其中写出"
 )
 
 
@@ -501,8 +501,8 @@ def run_context_learning(project_root: str | Path, model=None,
     return understanding
 
 
-# if __name__ == "__main__":
-#     import sys
-#     target = sys.argv[1] if len(sys.argv) > 1 else "."
-#     pu = run_context_learning(target, output_path="project_understanding.md")
-#     print(pu.to_markdown())
+if __name__ == "__main__":
+    import sys
+    target = sys.argv[1] if len(sys.argv) > 1 else "."
+    pu = run_context_learning(target, output_path="project_understanding.md")
+    print(pu.to_markdown())

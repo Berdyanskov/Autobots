@@ -7,6 +7,9 @@ endpoints:                          # 命名端点表（可被多个 agent 复�
     base_url: ${QWEN397B_BASE_URL}
     api_key:  ${QWEN397B_API_KEY}
     model:    Qwen3.5-397B-A17B
+    extra_body:                     # 关闭 Qwen 思考模式：否则思考文本会混入 tool-call 参数 → 服务端 400
+      chat_template_kwargs:
+        enable_thinking: false
   openrouter_free:                  # 外部 API，备用 / 本机快速试验
     base_url: https://openrouter.ai/api/v1
     api_key:  ${OPENROUTER_API_KEY}

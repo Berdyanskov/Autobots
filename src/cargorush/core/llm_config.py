@@ -95,7 +95,8 @@ def resolve_agent(agent_name: str, config_path: str | Path | None = None) -> dic
     params.update({k: v for k, v in overrides.items() if k in _PARAM_KEYS})
 
     return {"endpoint": ep_id, "base_url": ep["base_url"],
-            "api_key": ep["api_key"], "model": ep["model"], "params": params}
+            "api_key": ep["api_key"], "model": ep["model"], "params": params,
+            "extra_body": ep.get("extra_body")}  # 端点级透传（如 Qwen 关思考）
 
 
 def get_model_for_agent(agent_name: str, config_path: str | Path | None = None):
@@ -103,5 +104,8 @@ def get_model_for_agent(agent_name: str, config_path: str | Path | None = None):
     r = resolve_agent(agent_name, config_path)
     from langchain_openai import ChatOpenAI
 
-    return ChatOpenAI(model=r["model"], api_key=r["api_key"],
-                      base_url=r["base_url"], **r["params"])
+    kwargs: dict[str, Any] = {"model": r["model"], "api_key": r["api_key"],
+                              "base_url": r["base_url"], **r["params"]}
+    if r.get("extra_body"):
+        kwargs["extra_body"] = r["extra_body"]
+    return ChatOpenAI(**kwargs)
