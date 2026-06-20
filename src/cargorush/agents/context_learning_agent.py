@@ -53,14 +53,7 @@ MAX_SAMPLE_ROWS = 50
 # 结构化输出契约（P0 的产物 → P1 的输入）
 # ---------------------------------------------------------------------------
 
-from ..core.schemas import (TaskDefinition, 
-                            DataSchema, 
-                            CoverageReport, 
-                            GeneratorUnderstanding, 
-                            EvaluationUnderstanding, 
-                            ConstraintReport, 
-                            ProjectUnderstanding,
-                            )
+from ..core.schemas import ProjectUnderstanding  # 仅用其作为结构化输出契约
 
 
 # ---------------------------------------------------------------------------
@@ -406,36 +399,28 @@ def default_model():
 
 
 SYSTEM_PROMPT = (
-    "你是一名负责理解既有项目的资深数据科学家。本项目要在该项目基础上做数据合成 / 增强。\n"
-    "你的任务：系统性地考察项目，覆盖以下 6 个维度，最终产出结构化的 ProjectUnderstanding。\n"
-    "  1) 项目目标：使用通俗、清晰、具有高信息密度的语言描述这个项目要生成什么数据，可以结合若干示例阐述。\n"
-    "  2) 数据结构：现有数据的字段与格式（仅 jsonl）。分别指出二者相对项目根目录的相对路径。分两个小节：\n"
-    "    2.1)项目用于合成数据的原始数据。项目可能含有其用于合成新数据的原始数据，通常不具有QA对形式。如无则诚实写明后续需要规划收集这部分数据。\n"
-    "    2.2)项目已经合成的示例数据。如无则诚实写明。\n"
-    "  3) 数据分布：项目已有数据覆盖了哪些类别、缺什么，同样使用3.1)和3.2)两节区分“项目用于合成数据的原始数据”和“项目已经合成的示例数据”。如无则诚实写明。\n"
-    "  4) 当前生成逻辑：是否已有、什么类型、在哪。一定要详细讲清楚项目已实现的生成流程，使用通俗、清晰、具有高信息密度的语言描述。如无则诚实写明。示例描述格式如下：\n"
-    "  4.1) <合成第1步的概述名称>\n"
-    "- 涉及文件/脚本：<相对路径1>, <相对路径2>, <相对路径3>...\n"
-    "- 输出文件（如有）：<相对路径1>, <相对路径2>, <相对路径3>...\n"
-    "- <合成第1步的具体阐释（若干自然段）>\n"
-    "  4.2) <合成第2步的概述名称>\n"
-    "- 涉及文件/脚本：<相对路径1>, <相对路径2>, <相对路径3>...\n"
-    "- 输出文件（如有）：<相对路径1>, <相对路径2>, <相对路径3>...\n"
-    "- <合成第2步的具体阐释（若干自然段）>\n"
-    "......"
-    "  4.n) <合成第n步的概述名称>\n"
-    "- 涉及文件/脚本：<相对路径1>, <相对路径2>, <相对路径3>...\n"
-    "- 输出文件（如有）：<相对路径1>, <相对路径2>, <相对路径3>...\n"
-    "- <合成第n步的具体阐释（若干自然段）>\n"
-    "  5) 当前评估逻辑：是否已有、什么方法、在哪。一定要详细讲清楚项目已实现的评估方法，使用通俗、清晰、具有高信息密度的语言描述，结构和当前生成逻辑类似。如无则诚实写明。\n"
-    "  6) 工程约束：预算 / 联网 / 模型 / 速度 / 依赖。如无则诚实写明。\n\n"
+    "你是一名负责理解既有项目的资深数据科学家。本项目要在该项目（数据合成/增强）基础上工作。\n"
+    "你的任务：系统考察项目，把发现【填进结构化对象 ProjectUnderstanding 的各字段】。\n"
+    "所有描述性字段一律用中文，语言通俗、清晰、信息密度高；你只填要素，不要自己排版/写 markdown。\n"
+    "信息确实拿不到时如实写明并写入 open_questions，严禁编造。\n\n"
+    "要覆盖的内容（对应字段）：\n"
+    "1) task（项目目标）：goal 用一段话说清要合成/增强什么数据；task_type 任务类型；"
+    "examples 可给若干样例帮助说明。\n"
+    "2) raw_data（项目用于合成新数据的原始数据，通常非 QA 对形式）与 "
+    "synthesized_data（项目已经合成的示例数据）：各自填 exists / path（相对项目根）/ "
+    "data_format / fields / example / coverage（类别->占比）/ gaps（缺哪些类别）/ notes。"
+    "不存在则 exists=false 并在 notes 说明（如原始数据缺失、需后续规划收集）。\n"
+    "3) generation（当前生成逻辑）与 evaluation（当前评估逻辑）：填 exists / kind / "
+    "steps（按执行顺序的多步，每步 name + files 涉及脚本(相对路径) + outputs 输出文件(如有) + "
+    "explanation 该步如何运作）/ notes。务必把已实现的流程讲详细、讲清楚；没有则 exists=false。\n"
+    "4) constraints（工程约束）：budget / network_allowed / models / speed_requirement / dependencies。\n"
+    "5) open_questions：信息不足、需人工确认的问题。\n\n"
     "工作方式：\n"
     "- 已给出『项目预采集』（目录树 + 依赖），先读它，不要重复调用对应工具。\n"
-    "- 按上述顺序推进：先用 code_search / repo_tree 定位 dataset、generator、evaluator、config，\n"
-    "  再用 file_reader 精读关键文件；对数据集用 dataset_sampler / dataset_statistics。\n"
+    "- 先用 code_search / repo_tree 定位 dataset、生成、评估、config 的位置，再用 file_reader 精读关键文件；\n"
+    "  对数据集用 dataset_sampler / dataset_statistics；不要逐个文件全读，控制调用轮数与上下文。\n"
     "- 工具结果可能被截断；需要更多内容时调整 start_line / sub_path 再取。\n"
-    "- 信息确实拿不到时，写进 open_questions，禁止编造。\n"
-    "- 完成考察后，输出填满的 ProjectUnderstanding，在其中写出"
+    "- 完成考察后，输出填满的 ProjectUnderstanding。"
 )
 
 
@@ -444,7 +429,7 @@ def build_context_learning_agent(project_root: str | Path, model=None):
 
     Args:
         project_root: 待理解的项目根目录。
-        model: 可选，传入已建好的 chat model；默认用 OpenRouter 的 init_chat_model。
+        model: 可选，传入已建好的 chat model；默认按 configs/models.yaml 路由构造。
     """
     from langchain.agents import create_agent
 

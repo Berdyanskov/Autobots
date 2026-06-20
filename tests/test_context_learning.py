@@ -24,10 +24,9 @@ from cargorush.agents.context_learning_agent import (  # noqa: E402
 )
 from cargorush.core.schemas import (  # noqa: E402
     ConstraintReport,
-    CoverageReport,
-    DataSchema,
-    EvaluationUnderstanding,
-    GeneratorUnderstanding,
+    DataSection,
+    LogicUnderstanding,
+    PipelineStep,
     ProjectUnderstanding,
     TaskDefinition,
 )
@@ -94,16 +93,27 @@ def test_code_search_python_fallback():
 
 def test_project_understanding_markdown():
     pu = ProjectUnderstanding(
-        task=TaskDefinition(goal="g", task_type="qa"),
-        data_schema=DataSchema(fields=["q", "a"]),
-        coverage=CoverageReport(),
-        generator=GeneratorUnderstanding(),
-        evaluation=EvaluationUnderstanding(),
+        task=TaskDefinition(goal="g", task_type="qa", examples=["e1"]),
+        raw_data=DataSection(exists=True, path="data/raw", fields=["img", "label"],
+                             coverage={"button": 0.7}, gaps=["slider"]),
+        synthesized_data=DataSection(exists=False, notes="尚未合成"),
+        generation=LogicUnderstanding(
+            exists=True, kind="prompt-based",
+            steps=[PipelineStep(name="渲染SoM", files=["gen/render.py"],
+                                outputs=["batches/x.jsonl"], explanation="对每张图标框后调 VLM。")]),
+        evaluation=LogicUnderstanding(exists=False, notes="待设计"),
         constraints=ConstraintReport(),
         open_questions=["预算?"],
     )
     md = pu.to_markdown()
     assert "# Project Understanding" in md
+    # 6 维编号与 2.1/2.2、3.1/3.2 拆分
+    assert "### 2.1" in md and "### 3.2" in md
+    # 生成逻辑按 4.x) 分步渲染（版式由 to_markdown 负责，模型不排版）
+    assert "4.1) 渲染SoM" in md
+    assert "涉及文件/脚本：gen/render.py" in md
+    # 不存在的数据/逻辑应如实标注
+    assert "尚未合成" in md
     assert "预算?" in md
 
 
