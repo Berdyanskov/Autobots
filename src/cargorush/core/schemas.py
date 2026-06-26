@@ -3,7 +3,6 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
-
 # ---------------------------------------------------------------------------
 # 结构化输出契约（P0 的产物 → P1 的输入）（context_learning_agent 适用）
 #
