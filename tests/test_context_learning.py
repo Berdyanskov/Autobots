@@ -23,6 +23,7 @@ from cargorush.agents.context_learning_agent import (  # noqa: E402
     make_tools,
 )
 from cargorush.core.schemas import (  # noqa: E402
+    Assumption,
     ConstraintReport,
     DataSection,
     LogicUnderstanding,
@@ -76,7 +77,7 @@ def test_dataset_statistics_and_sampler():
         fp = f"{rel}/data.jsonl"
         stats = json.loads(tools["dataset_statistics_tool"].invoke(
             {"file_path": fp, "label_field": "label"}))
-        assert stats["size"] == 3
+        assert stats["scanned_lines"] == 3
         assert stats["label_distribution"] == {"a": 2, "b": 1}
         assert set(stats["fields"]) == {"q", "label"}
         # 超长字段值被截断
@@ -103,7 +104,9 @@ def test_project_understanding_markdown():
                                 outputs=["batches/x.jsonl"], explanation="对每张图标框后调 VLM。")]),
         evaluation=LogicUnderstanding(exists=False, notes="待设计"),
         constraints=ConstraintReport(),
-        open_questions=["预算?"],
+        assumptions=[Assumption(topic="目标规模", decision="先按 5k 条", rationale="小批验证",
+                                confidence="medium")],
+        blocking_questions=["缺多模态端点?"],
     )
     md = pu.to_markdown()
     assert "# Project Understanding" in md
@@ -114,7 +117,9 @@ def test_project_understanding_markdown():
     assert "涉及文件/脚本：gen/render.py" in md
     # 不存在的数据/逻辑应如实标注
     assert "尚未合成" in md
-    assert "预算?" in md
+    # 三态：assumptions 与 blocking 都显著呈现
+    assert "假设与决策" in md and "目标规模" in md and "[medium]" in md
+    assert "阻塞问题" in md and "缺多模态端点?" in md
 
 
 def test_p0_graph_compiles():

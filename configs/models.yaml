@@ -10,19 +10,37 @@ endpoints:                          # 命名端点表（可被多个 agent 复�
     extra_body:                     # 关闭 Qwen 思考模式：否则思考文本会混入 tool-call 参数 → 服务端 400
       chat_template_kwargs:
         enable_thinking: false
+  deepseek:                         # DeepSeek V4（OpenAI 兼容外部 API）
+    base_url: ${DEEPSEEK_BASE_URL}
+    api_key:  ${DEEPSEEK_API_KEY}
+    model:    ${DEEPSEEK_MODEL_NAME}
+    extra_body:                     # 关思考：否则强制 tool_choice 会被拒（400 thinking mode）
+      thinking:
+        type: disabled
+
+  aliyun_vl:                        # 阿里云百炼 Qwen 多模态（VLM；OpenAI 兼容）
+    base_url: ${ALICLOUD_BASE_URL}
+    api_key:  ${ALICLOUD_API_KEY}
+    model:    ${ALICLOUD_MODEL_NAME}
+
   openrouter_free:                  # 外部 API，备用 / 本机快速试验
     base_url: https://openrouter.ai/api/v1
     api_key:  ${OPENROUTER_API_KEY}
     model:    nex-agi/nex-n2-pro:free
 
 defaults:                           # 未在 agents 中列出的 agent 用这里的端点与参数
-  endpoint: qwen397b
+  endpoint: deepseek                # qwen397b 已下线，默认切 DeepSeek
   temperature: 0.0
+  max_tokens: 8192                  # 结构化输出 JSON 较长，给足以免参数被截断（DeepSeek 输出上限）
 
 agents:                             # agent 名 -> 端点（字符串简写）或 {endpoint, 参数覆盖}
-  context_learning: qwen397b
-  # 下面是后续阶段的 agent，按需启用 / 改端点：
-  # design:          qwen397b
+  context_learning: deepseek
+  design:           deepseek
+  implementation:   deepseek        # P2 写生成器代码（文本/代码模型即可）
+  # 下游 P2/P3 运行时路由名（DesignOutput.model_routing 引用；generated/ 代码经 cargorush.runtime 调用）：
+  generator:        aliyun_vl       # 生成器运行时调的 VLM（GUI 截图任务）
+  reviewer:         aliyun_vl       # P3-A 逐条评审 VLM
+  nli:              deepseek        # P3-B NLI / 探针（文本）
   # implementation:  qwen397b
   # chunk_review:    qwen397b
   # aggregator:
