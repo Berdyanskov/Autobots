@@ -14,9 +14,9 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from cargorush.agents.implementation_agent import write_code_files  # noqa: E402
-from cargorush.core.schemas import CodeFile, ImplementationOutput  # noqa: E402
-from cargorush.gating.quality_gate import assess_implementation  # noqa: E402
+from autobots.agents.implementation_agent import write_code_files  # noqa: E402
+from autobots.core.schemas import CodeFile, ImplementationOutput  # noqa: E402
+from autobots.gating.quality_gate import assess_implementation  # noqa: E402
 
 
 def test_write_code_files_confined_and_roundtrip():
@@ -55,7 +55,7 @@ def test_gate_fail_on_syntax_error_and_missing():
 
 
 def test_runtime_image_data_url():
-    from cargorush.runtime import _image_data_url
+    from autobots.runtime import _image_data_url
     img = Path(tempfile.mkdtemp()) / "a.jpg"
     img.write_bytes(b"\xff\xd8\xff\xe0test")
     url = _image_data_url(str(img), None)
@@ -65,7 +65,7 @@ def test_runtime_image_data_url():
 
 
 def test_resolve_input_finds_file_under_root():
-    from cargorush.agents.implementation_agent import _resolve_input
+    from autobots.agents.implementation_agent import _resolve_input
     base = Path(tempfile.mkdtemp())
     (base / "sub").mkdir()
     (base / "sub" / "data.jsonl").write_text('{"a":1}\n', encoding="utf-8")
@@ -78,7 +78,7 @@ def test_resolve_input_finds_file_under_root():
 
 
 def test_detect_entrypoint_prefers_sh_then_generator():
-    from cargorush.agents.implementation_agent import _detect_entrypoint
+    from autobots.agents.implementation_agent import _detect_entrypoint
     g = Path(tempfile.mkdtemp())
     (g / "generator.py").write_text("x=1\n")
     (g / "run.sh").write_text("#!/bin/bash\n")
@@ -90,9 +90,9 @@ def test_detect_entrypoint_prefers_sh_then_generator():
 
 
 def test_smoke_flags_stub_generator_without_model_call():
-    # 生成器不引用 cargorush.runtime/llm_* → 疑似 stub，gate 必须 FAIL（早于真跑）
-    from cargorush.agents.implementation_agent import smoke_run_generator
-    from cargorush.core.schemas import (DesignOutput, TargetDataSchema, FieldSpec,
+    # 生成器不引用 autobots.runtime/llm_* → 疑似 stub，gate 必须 FAIL（早于真跑）
+    from autobots.agents.implementation_agent import smoke_run_generator
+    from autobots.core.schemas import (DesignOutput, TargetDataSchema, FieldSpec,
                                         GeneratorPrompt, GeneratorRuntime, ModelRouting)
     g = Path(tempfile.mkdtemp())
     (g / "generator.py").write_text(
@@ -108,7 +108,7 @@ def test_smoke_flags_stub_generator_without_model_call():
 
 
 def test_check_media_paths_flags_relative_and_missing():
-    from cargorush.agents.implementation_agent import _check_media_paths
+    from autobots.agents.implementation_agent import _check_media_paths
     g = Path(tempfile.mkdtemp())
     real = g / "ok.png"
     real.write_text("x")
@@ -124,7 +124,7 @@ def test_check_media_paths_flags_relative_and_missing():
 
 
 def test_p0_p1_p2_graph_compiles():
-    from cargorush.graph.build_graph import build_p0_p1_p2_graph
+    from autobots.graph.build_graph import build_p0_p1_p2_graph
     nodes = set(build_p0_p1_p2_graph().get_graph().nodes)
     assert {"p0_context_learning", "p1_design", "p2_implementation"} <= nodes
 

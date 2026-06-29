@@ -1,6 +1,6 @@
 """conda 沙箱环境管理（refine0628-p2-capability 方案 B1）。
 
-内容寻址 + 持久复用 + 幂等：环境名 = cargorush-env-<sha8(排序依赖)>（或 config 的 shared_env），
+内容寻址 + 持久复用 + 幂等：环境名 = autobots-env-<sha8(排序依赖)>（或 config 的 shared_env），
 依赖未变则跳过 create 与 pip。生成器声明 generated/requirements.txt（仅 allow-list 内），
 框架在此 conda 环境装好，smoke 用该环境的 python 跑。
 
@@ -32,7 +32,7 @@ _DEFAULTS = {
 
 
 def load_cfg(config_path: str | Path | None = None) -> dict:
-    path = Path(config_path or os.environ.get("CARGORUSH_SANDBOX_CONFIG") or _DEFAULT_CFG)
+    path = Path(config_path or os.environ.get("AUTOBOTS_SANDBOX_CONFIG") or _DEFAULT_CFG)
     cfg = dict(_DEFAULTS)
     if path.exists():
         import yaml
@@ -86,7 +86,7 @@ def fingerprint(requirements, cfg=None) -> tuple[list[str], str, str]:
     accepted, _ = filter_allowlist(requirements, cfg["pip_allowlist"])
     full = sorted(set(cfg["runtime_base"]) | set(accepted))
     h = hashlib.sha256("\n".join(full).encode()).hexdigest()[:8]
-    env_name = cfg.get("shared_env") or f"cargorush-env-{h}"
+    env_name = cfg.get("shared_env") or f"autobots-env-{h}"
     return full, h, env_name
 
 
@@ -103,7 +103,7 @@ def ensure_env(requirements, *, log_dir: str | Path | None = None,
     full, _, env_name = fingerprint(requirements, cfg)
     env_path = _envs_dir() / env_name
     py = env_path / "bin" / "python"
-    marker = env_path / ".cargorush_deps"
+    marker = env_path / ".autobots_deps"
     fp = "\n".join(full)
 
     if py.exists() and marker.exists() and marker.read_text(encoding="utf-8").strip() == fp:

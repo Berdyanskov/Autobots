@@ -37,7 +37,7 @@ def _new_run_id() -> str:
     return "run_" + time.strftime("%Y%m%d_%H%M%S", time.localtime())
 
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]  # src/cargorush/graph/nodes.py -> 仓库根
+_REPO_ROOT = Path(__file__).resolve().parents[3]  # src/autobots/graph/nodes.py -> 仓库根
 
 
 def _runs_root(state: GraphState) -> Path:

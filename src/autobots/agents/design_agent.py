@@ -7,7 +7,7 @@
 设计要点（见与用户的评审共识）：
 - schema / 质检规则是 P1 的【输出】，不是输入；不读不存在的 configs/schemas、configs/eval。
 - 两个文件系统分清：探查工具作用于【目标项目根】(被增强的项目)，read_prior_design 作用于
-  【CargoRush 侧 runs/<run_id>/】。
+  【Autobots 侧 runs/<run_id>/】。
 - 复用 P0 的受限/带上限工具（repo_tree/file_reader/code_search/...）探查目标项目已有的生成器与数据。
 - 模型只填 DesignOutput 字段；两份 .md 由 schema 的 to_*_markdown() 渲染。
 - 复用 core/agent_io 的结构化输出回退（应对 Qwen397B 缺 structured_response）。

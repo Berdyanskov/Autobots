@@ -8,7 +8,7 @@
 对 implementation 而言 spec 就是锚、执行反馈正是纠偏手段（与 design 怕漂移的取舍相反）。
 
 工具探索限定在【目标项目 + 声明的数据根】（只读）与【自己写的 generated/】；smoke 在现有
-Lang 环境跑（生成代码暂仍 stdlib + cargorush.runtime，bbox 用文字坐标）。conda 沙箱放开装库是后续 B。
+Lang 环境跑（生成代码暂仍 stdlib + autobots.runtime，bbox 用文字坐标）。conda 沙箱放开装库是后续 B。
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from ..runtime import RUNTIME_CAPABILITIES
 from .context_learning_agent import _harden_tools, make_tools
 
 AGENT_NAME = "implementation"
-_REPO_ROOT = Path(__file__).resolve().parents[3]  # src/cargorush/agents/... -> 仓库根
+_REPO_ROOT = Path(__file__).resolve().parents[3]  # src/autobots/agents/... -> 仓库根
 
 
 # ---------------------------------------------------------------------------
@@ -77,7 +77,7 @@ def _run_generator(generated_dir, entry_rel, inp, limit, timeout=240, python_exe
     out = Path(tempfile.mkdtemp()) / "smoke_out.jsonl"
     env = os.environ.copy()
     env["PYTHONPATH"] = str(_REPO_ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
-    # 让 .sh 里的 `python` 解析到选定解释器（沙箱 env 或本 env，均含 cargorush 依赖）
+    # 让 .sh 里的 `python` 解析到选定解释器（沙箱 env 或本 env，均含 autobots 依赖）
     env["PATH"] = str(Path(py).parent) + os.pathsep + env.get("PATH", "")
     entry_path = str(Path(generated_dir) / entry_rel)
     runner = ["bash", entry_path] if entry_rel.endswith(".sh") else [py, entry_path]
@@ -142,9 +142,9 @@ def smoke_run_generator(design: DesignOutput, generated_dir: str | Path, entrypo
                      if p.is_file() and p.suffix in (".py", ".sh") and "__pycache__" not in p.parts)
     routes_a_model = bool((design.model_routing.generator or "").strip()
                           or (design.model_routing.reviewer or "").strip())
-    if routes_a_model and not any(s in code for s in ("cargorush.runtime", "llm_vlm", "llm_text")):
+    if routes_a_model and not any(s in code for s in ("autobots.runtime", "llm_vlm", "llm_text")):
         return GateResult(ok=False, issues=[
-            "生成器全程未调用模型（无 cargorush.runtime / llm_vlm / llm_text 引用）——疑似 stub；"
+            "生成器全程未调用模型（无 autobots.runtime / llm_vlm / llm_text 引用）——疑似 stub；"
             "合成任务必须经模型生成内容，请按 spec 用 llm_vlm/llm_text 调对应路由"])
 
     src = (design.runtime.input_source or "").strip()

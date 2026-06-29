@@ -5,13 +5,13 @@ sandbox:
   enabled: true
   backend: conda
   python: "3.12"
-  # 固定基座：保证 generated 代码能 `from cargorush.runtime import ...` 调模型（不含 langgraph 编排依赖）
+  # 固定基座：保证 generated 代码能 `from autobots.runtime import ...` 调模型（不含 langgraph 编排依赖）
   # socksio 必装：本环境走 SOCKS 代理，缺它 httpx 连不上模型 API（VLM 调用全失败）
   runtime_base: [python-dotenv, pyyaml, langchain-openai, socksio]
 
   # ---- 环境复用（内容寻址，避免反复测试重建）----
-  shared_env: null                 # 置为某名（如 cargorush-sandbox）则所有 run 共用、只增量补包；
-                                   # null = 按依赖哈希命名 cargorush-env-<sha8(依赖)>，依赖不变即复用
+  shared_env: null                 # 置为某名（如 autobots-sandbox）则所有 run 共用、只增量补包；
+                                   # null = 按依赖哈希命名 autobots-env-<sha8(依赖)>，依赖不变即复用
   keep_env: true                   # 跑完不删；GC 兜底磁盘
 
   # ---- 装包 ----

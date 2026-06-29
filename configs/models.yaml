@@ -1,6 +1,6 @@
 # 统一的「模型端点 + agent 路由」配置（可提交）。
 # 密钥 / 内网 URL 一律用 ${ENV_VAR} 引用 .env，绝不要把真实值写进本文件。
-# 由 src/cargorush/core/llm_config.py 的 get_model_for_agent(<agent>) 读取。
+# 由 src/autobots/core/llm_config.py 的 get_model_for_agent(<agent>) 读取。
 
 endpoints:                          # 命名端点表（可被多个 agent 复用）
   qwen397b:                         # 服务器部署的 Qwen3.5-397B（OpenAI 兼容接口）
@@ -37,7 +37,7 @@ agents:                             # agent 名 -> 端点（字符串简写）�
   context_learning: deepseek
   design:           deepseek
   implementation:   deepseek        # P2 写生成器代码（文本/代码模型即可）
-  # 下游 P2/P3 运行时路由名（DesignOutput.model_routing 引用；generated/ 代码经 cargorush.runtime 调用）：
+  # 下游 P2/P3 运行时路由名（DesignOutput.model_routing 引用；generated/ 代码经 autobots.runtime 调用）：
   generator:        aliyun_vl       # 生成器运行时调的 VLM（GUI 截图任务）
   reviewer:         aliyun_vl       # P3-A 逐条评审 VLM
   nli:              deepseek        # P3-B NLI / 探针（文本）

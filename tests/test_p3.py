@@ -12,9 +12,9 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from cargorush.core.schemas import BatchStats, GroundingReview  # noqa: E402
-from cargorush.evaluators.batch_evaluator import evaluate_batch, record_text  # noqa: E402
-from cargorush.gating.quality_gate import aggregate_and_judge  # noqa: E402
+from autobots.core.schemas import BatchStats, GroundingReview  # noqa: E402
+from autobots.evaluators.batch_evaluator import evaluate_batch, record_text  # noqa: E402
+from autobots.gating.quality_gate import aggregate_and_judge  # noqa: E402
 
 
 def _rec(q, a, img="x.png"):
@@ -85,7 +85,7 @@ def test_aggregate_abstain_excluded_from_denominator():
 
 
 def test_prose_verdict_fallback():
-    from cargorush.agents.eval_agents.chunk_review_agent import _prose_verdict
+    from autobots.agents.eval_agents.chunk_review_agent import _prose_verdict
     assert _prose_verdict("答案答非所问，未描述该元素") is False
     assert _prose_verdict("该答案准确描述了框内按钮，完全一致") is True
     assert _prose_verdict("这是一段没有判定信号的文字") is None
@@ -105,13 +105,13 @@ def test_verdict_markdown_renders():
 
 
 def test_p3_graph_compiles():
-    from cargorush.graph.build_graph import build_p0_p1_p2_p3_graph
+    from autobots.graph.build_graph import build_p0_p1_p2_p3_graph
     assert build_p0_p1_p2_p3_graph() is not None
 
 
 def test_p3_loop_graph_and_edges():
-    from cargorush.graph.build_graph import build_p0_p1_p2_p3loop_graph
-    from cargorush.graph.nodes import iterguard_edge, p3_check_edge
+    from autobots.graph.build_graph import build_p0_p1_p2_p3loop_graph
+    from autobots.graph.nodes import iterguard_edge, p3_check_edge
     assert build_p0_p1_p2_p3loop_graph() is not None
     assert p3_check_edge({"p3_verdict": {"passed": True}}) == "pass"
     assert p3_check_edge({"p3_verdict": {"passed": False}}) == "repair"
@@ -120,7 +120,7 @@ def test_p3_loop_graph_and_edges():
 
 
 def test_keep_best_scoring_and_update():
-    from cargorush.graph.nodes import _update_best, _verdict_score
+    from autobots.graph.nodes import _update_best, _verdict_score
     passed = {"passed": True, "grounding_pass_rate": 0.83, "hard_failures": []}
     near = {"passed": False, "grounding_pass_rate": 0.83, "hard_failures": ["重复度超标"]}
     broken = {"passed": False, "grounding_pass_rate": 0.0, "hard_failures": ["试跑超时"]}
@@ -138,7 +138,7 @@ def test_build_failure_report():
     import json
     import os
     import tempfile
-    from cargorush.pipelines.p3_qc import build_failure_report
+    from autobots.pipelines.p3_qc import build_failure_report
     d = tempfile.mkdtemp()
     os.makedirs(d + "/chunk_reviews")
     json.dump({"chunk_id": 0, "reviews": [

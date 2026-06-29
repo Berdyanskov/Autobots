@@ -1,7 +1,7 @@
 """生成器运行时助手：给 P2 产出的 generated/ 代码一个极简的"按路由名调模型"API。
 
 P2 写的生成器只需：
-    from cargorush.runtime import llm_text, llm_vlm
+    from autobots.runtime import llm_text, llm_vlm
     desc = llm_vlm("generator", "描述红框内的元素", image_path="a.png")
     ans  = llm_text("nli", "判断是否蕴含：...")
 路由名（generator/reviewer/nli）在 configs/models.yaml 的 agents 下，换模型只改那里。
@@ -17,9 +17,9 @@ from functools import lru_cache
 # 运行时能力【单一声明】——design 与 implementation 的 prompt 都引用它，保证设计自由度与
 # 实现约束一次对齐（refine0628 H3）。生成器代码就跑在这套能力上。
 RUNTIME_CAPABILITIES = (
-    "生成器代码的运行环境 = Python 标准库 + cargorush.runtime + 【可声明的第三方库】。\n"
+    "生成器代码的运行环境 = Python 标准库 + autobots.runtime + 【可声明的第三方库】。\n"
     "调模型唯一方式（按 models.yaml 的路由名）：\n"
-    "  from cargorush.runtime import llm_text, llm_vlm\n"
+    "  from autobots.runtime import llm_text, llm_vlm\n"
     "  desc = llm_vlm('generator', prompt, image_path=img)   # 多模态（传图），返回 str\n"
     "  ans  = llm_text('nli', prompt)                        # 纯文本，返回 str\n"
     "【依赖】需要第三方库就写进 generated/requirements.txt（每行一个，可带版本），框架在 conda 沙箱装好；"

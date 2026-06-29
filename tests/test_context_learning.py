@@ -17,12 +17,12 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from cargorush.agents.context_learning_agent import (  # noqa: E402
+from autobots.agents.context_learning_agent import (  # noqa: E402
     build_tree,
     code_search,
     make_tools,
 )
-from cargorush.core.schemas import (  # noqa: E402
+from autobots.core.schemas import (  # noqa: E402
     Assumption,
     ConstraintReport,
     DataSection,
@@ -124,7 +124,7 @@ def test_project_understanding_markdown():
 
 def test_p0_graph_compiles():
     # 仅编译，不 invoke（不联网、不花钱）
-    from cargorush.graph.build_graph import build_p0_graph
+    from autobots.graph.build_graph import build_p0_graph
 
     graph = build_p0_graph()
     nodes = set(graph.get_graph().nodes)

@@ -155,7 +155,7 @@ if __name__ == "__main__":
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-    p = argparse.ArgumentParser(description="跑 CargoRush 闭环（默认仅 P0；--p1 到设计；--p2 到实现）")
+    p = argparse.ArgumentParser(description="跑 Autobots 闭环（默认仅 P0；--p1 到设计；--p2 到实现）")
     p.add_argument("project_root", nargs="?", default=".", help="待理解/增强的目标项目根")
     p.add_argument("--p1", action="store_true", help="跑到 P1 设计阶段")
     p.add_argument("--p2", action="store_true", help="跑到 P2 实现阶段（写出生成器代码；隐含 --p1）")

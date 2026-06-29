@@ -13,8 +13,8 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from cargorush.agents.design_agent import make_design_tools  # noqa: E402
-from cargorush.core.schemas import (  # noqa: E402
+from autobots.agents.design_agent import make_design_tools  # noqa: E402
+from autobots.core.schemas import (  # noqa: E402
     Assumption,
     DesignOutput,
     DiversityControl,
@@ -119,7 +119,7 @@ def test_read_prior_design_gated(tmp_path=None):
 
 
 def test_p0_p1_graph_compiles():
-    from cargorush.graph.build_graph import build_p0_p1_graph
+    from autobots.graph.build_graph import build_p0_p1_graph
     nodes = set(build_p0_p1_graph().get_graph().nodes)
     assert "p0_context_learning" in nodes and "p1_design" in nodes
 

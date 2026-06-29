@@ -13,7 +13,7 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from cargorush.runtime.sandbox import (  # noqa: E402
+from autobots.runtime.sandbox import (  # noqa: E402
     filter_allowlist,
     fingerprint,
     load_cfg,
@@ -44,7 +44,7 @@ def test_fingerprint_content_addressed_stable_and_sensitive():
     full3, h3, name3 = fingerprint(["pillow", "numpy"], cfg)  # 依赖变 -> 另名
     assert h1 == h2 and name1 == name2
     assert h1 != h3 and name1 != name3
-    assert name1.startswith("cargorush-env-")
+    assert name1.startswith("autobots-env-")
     # runtime_base 始终包含
     assert "langchain-openai" in full1
 

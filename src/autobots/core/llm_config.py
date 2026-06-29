@@ -8,7 +8,7 @@
 设计：
 - 端点的 ${ENV} 只在【被某 agent 真正用到时】才解析，故未使用的端点缺密钥也不报错。
 - agent 未列出时回落到 defaults.endpoint；defaults 的参数（temperature 等）可被 agent 覆盖。
-- 配置路径优先级：显式入参 > 环境变量 CARGORUSH_MODELS_CONFIG > 仓库默认 configs/models.yaml。
+- 配置路径优先级：显式入参 > 环境变量 AUTOBOTS_MODELS_CONFIG > 仓库默认 configs/models.yaml。
 """
 
 from __future__ import annotations
@@ -24,10 +24,10 @@ _ENV_RE = re.compile(r"\$\{([A-Z0-9_]+)\}")
 
 
 def _default_config_path() -> Path:
-    env = os.environ.get("CARGORUSH_MODELS_CONFIG")
+    env = os.environ.get("AUTOBOTS_MODELS_CONFIG")
     if env:
         return Path(env)
-    # src/cargorush/core/llm_config.py -> parents[3] = 仓库根
+    # src/autobots/core/llm_config.py -> parents[3] = 仓库根
     return Path(__file__).resolve().parents[3] / "configs" / "models.yaml"
 
 

@@ -13,7 +13,7 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from cargorush.core.schemas import (  # noqa: E402
+from autobots.core.schemas import (  # noqa: E402
     Assumption,
     ConstraintReport,
     DataSection,
@@ -28,7 +28,7 @@ from cargorush.core.schemas import (  # noqa: E402
     TargetDataSchema,
     TaskDefinition,
 )
-from cargorush.gating.quality_gate import (  # noqa: E402
+from autobots.gating.quality_gate import (  # noqa: E402
     assess_cross_stage,
     assess_design,
     assess_understanding,
