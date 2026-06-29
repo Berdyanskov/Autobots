@@ -50,6 +50,39 @@ def _repetition_rate(toks: list[str]) -> float:
     return (1.0 - len(set(toks)) / len(toks)) if toks else 0.0
 
 
+def batch_evidence(records: list, top: int = 2) -> dict:
+    """为批级质量指标产出【可操作证据】（refine0629 乙）：让 B 的反馈像 A 一样可定位，
+    而不是只给"单条重复度 0.58 > 0.5"这种光秃数字。返回 {repetition, diversity, dedup} 的证据串列表。"""
+    from collections import Counter
+
+    texts = [record_text(r) for r in records]
+    toks_per = [_tokens(t) for t in texts]
+    ev: dict[str, list[str]] = {"repetition": [], "diversity": [], "dedup": []}
+
+    # 1) 单条重复度最高的几条 + 它们高频重复的词（直接告诉"哪条、重复在哪"）
+    ranked = sorted(((_repetition_rate(tk), i) for i, tk in enumerate(toks_per)), reverse=True)
+    for rr, i in ranked[:top]:
+        if rr <= 0:
+            break
+        rep_words = [f"{w}×{c}" for w, c in Counter(toks_per[i]).most_common(6) if c > 1]
+        ev["repetition"].append(
+            f"第{i}条 重复度{rr:.2f}｜高频重复词 {rep_words}｜片段「{texts[i][:90].strip()}…」")
+
+    # 2) 跨样本最常复现的 bigram（多样性低 = 大家都在用同样的套话/模板）
+    bg: Counter = Counter()
+    for tk in toks_per:
+        for j in range(len(tk) - 1):
+            bg[(tk[j], tk[j + 1])] += 1
+    ev["diversity"] = [f"'{a} {b}'×{c}" for (a, b), c in bg.most_common(8) if c > 1]
+
+    # 3) 完全相同（归一化后）的记录组
+    groups: dict[str, list[int]] = {}
+    for i, t in enumerate(texts):
+        groups.setdefault(re.sub(r"\s+", " ", t.strip().lower()), []).append(i)
+    ev["dedup"] = [f"记录 {idxs} 内容相同" for idxs in groups.values() if len(idxs) > 1][:top]
+    return ev
+
+
 def evaluate_batch(records: list, json_schema: dict | None = None) -> BatchStats:
     total = len(records)
     if total == 0:

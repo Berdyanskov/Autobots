@@ -2,8 +2,8 @@
 # 改这里就能调松紧，不动代码（gating/quality_gate.aggregate_and_judge 读它）。
 eval:
   # ---- 3.1 小规模生成批量 ----
-  batch_size: 6             # 单批生成（开发期小省钱；放量在 P4。注：作 --limit 传给生成器）
-  chunk_size: 4             # A 评审每 chunk 条数（逐条·并行的并行粒度）
+  batch_size: 50            # 单批生成（调大以便人工看出问题；注：作 --limit 传给生成器）
+  chunk_size: 10            # A 评审每 chunk 条数（逐条·并行的并行粒度）
 
   # ---- 硬信号阈值（接地正确性，A 产出）----
   hard:

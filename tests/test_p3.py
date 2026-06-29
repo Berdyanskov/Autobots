@@ -150,6 +150,31 @@ def test_build_failure_report():
     assert "ok" not in r  # grounded=True 的不进报告
 
 
+def test_batch_evidence_actionable():
+    from autobots.evaluators.batch_evaluator import batch_evidence
+    recs = [_rec("q", "button button button red red the the the the"),
+            _rec("q", "button button button red red the the the the")]
+    ev = batch_evidence(recs)
+    assert ev["repetition"] and "重复度" in ev["repetition"][0]      # 指出最重复样本
+    assert any("button" in d for d in ev["diversity"])               # 指出复现词组
+    assert ev["dedup"] and "内容相同" in ev["dedup"][0]               # 指出重复记录
+
+
+def test_failure_report_includes_batch_evidence():
+    import json
+    import os
+    import tempfile
+    from autobots.pipelines.p3_qc import build_failure_report
+    d = tempfile.mkdtemp()
+    with open(d + "/dataset_batch.jsonl", "w") as f:
+        for _ in range(3):
+            f.write(json.dumps(_rec("q", "the the the the button button button")) + "\n")
+    os.makedirs(d + "/chunk_reviews")
+    # 硬信号含"单条重复度" → 报告应附重复证据（哪条/哪些词）
+    r = build_failure_report(d, {"hard_failures": ["单条重复度 0.6 > 上限 0.5"], "soft_warnings": []})
+    assert "具体证据" in r and ("重复度" in r and "高频重复词" in r)
+
+
 def _run_all():
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

@@ -94,6 +94,23 @@ def build_failure_report(iter_dir, verdict_dict: dict, max_reasons: int = 6) -> 
     if reasons:
         lines.append("\n【逐条接地失败：评审理由 + 实际生成的 Q/A（据此定位生成逻辑/prompt 缺陷）】")
         lines += reasons[:max_reasons]
+
+    # 批级指标失败时附【可操作证据】（refine0629 乙：让 B 的反馈像 A 一样可定位，而非光秃数字）
+    hard_text = " ".join(verdict_dict.get("hard_failures", []))
+    if recs and any(k in hard_text for k in ("重复度", "distinct", "重复率")):
+        from ..evaluators.batch_evaluator import batch_evidence
+        ev = batch_evidence([recs[i] for i in sorted(recs)])
+        evlines: list[str] = []
+        if "重复度" in hard_text and ev["repetition"]:
+            evlines += ["  · 最重复的样本（看高频重复词 → 多半是 prompt/模板在自我重复）："]
+            evlines += [f"    {x}" for x in ev["repetition"]]
+        if "distinct" in hard_text and ev["diversity"]:
+            evlines.append(f"  · 全批最常复现的词组（多样性低 = 套话/模板过多）：{ev['diversity']}")
+        if "重复率" in hard_text and ev["dedup"]:
+            evlines += ["  · 完全重复的记录（采样撞车）："] + [f"    {x}" for x in ev["dedup"]]
+        if evlines:
+            lines.append("\n【批级指标失败的具体证据（据此定位是哪条/哪些词在重复，针对性改）】")
+            lines += evlines
     return "\n".join(lines)
 
 
