@@ -21,6 +21,10 @@ class GraphState(TypedDict, total=False):
     runs_dir: str                # 运行产物根目录，默认 "runs"
     iteration: int               # 当前迭代号（P0 置 0；P3 修复循环递增）
     extra_read_roots: list[str]  # 项目树之外、允许只读的数据根白名单（共享数据湖里的原始数据）
+    input_source_override: str   # 显式 pin 生成器输入源（覆盖 P1 设计里的 runtime.input_source）；
+                                 # P0 对"精确挑出匹配输出域的标注文件"非确定性、不可靠时用它兜底
+    target_example: str          # 输出样例文件（如 example.jsonl）：确定性派生 target_schema、移出 P0 飘忽分类；
+                                 # 缺省自动探测项目内 example.jsonl（refine0628-output-schema-drift）
 
     # ---- P0: 项目学习 产物 ----
     understanding: ProjectUnderstanding      # 结构化项目认知（P1 的输入契约）
@@ -36,8 +40,11 @@ class GraphState(TypedDict, total=False):
     implementation: ImplementationOutput     # 生成器代码清单与入口
     p2_gate: dict                            # P2 自检闸结果（含入口 py_compile）
 
-    # ---- 预留给后续阶段（P3-P4） ----
-    # P2 生成的【可执行生成器代码】落 runs/<run_id>/iter_<i>/generated/（随 iter 版本化）。
-    # generated_dir: str
-    # batches: ...
-    # signals: ...
+    # ---- P3: 小规模生成 + 接地质检 + 修复循环（v2）----
+    p3_verdict: dict                         # BatchVerdict（接地通过率/批级统计/硬软信号/布尔判定）
+    max_iterations: int                      # IterGuard 上限（修复循环最多迭代几轮；默认 3）
+    p3_history: list                         # 每轮 {iteration, passed, grounding_pass_rate} 简史
+    p3_best: dict                            # 迄今最佳迭代 {iteration, score, verdict}；修复从它出发、避免 regression 丢结果
+
+    # ---- 预留 P4 ----
+    # batches / signals / scaleup ...

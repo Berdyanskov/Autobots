@@ -90,6 +90,44 @@ def assess_design(do) -> GateResult:
     return GateResult(ok=not issues, issues=issues, warnings=warnings)
 
 
+def assess_cross_stage(pu, do, output_fields=None) -> GateResult:
+    """跨阶段一致性（refine0628 C3 + output-schema-drift §3.5）：P1.target_schema 是否仍是【输出训练形状】。
+
+    output_fields：从合成样例【确定性派生】的输出字段（最权威的输出锚）。给定则以它为准。
+    否则退回 P0 的 synthesized 字段。【绝不】拿 raw（输入标注）字段当输出锚——target==raw 正是
+    "输出 schema 漂成输入形状"的灾难（本次 0% 的根因），要主动逮住而非放行。
+    """
+    issues: list[str] = []
+    warnings: list[str] = []
+
+    target = {f.name for f in do.target_schema.fields}
+    raw_fields = set(pu.raw_data.fields) if pu.raw_data.fields else set()
+
+    anchor: set[str] = set()
+    anchor_src = ""
+    if output_fields:
+        anchor, anchor_src = set(output_fields), "合成样例(确定性派生)"
+    elif pu.synthesized_data.exists and pu.synthesized_data.fields:
+        anchor, anchor_src = set(pu.synthesized_data.fields), "P0.synthesized_data"
+
+    if not target:
+        issues.append("P1.target_schema.fields 为空，无法核对是否贴合输出训练格式")
+    elif anchor:
+        if not (anchor & target):
+            issues.append(
+                f"P1.target_schema{sorted(target)} 与{anchor_src}输出字段{sorted(anchor)} 无交集"
+                "（疑似 target_schema 偏离了输出训练形状）")
+    elif raw_fields and target == raw_fields:
+        # 没有输出锚，但 target 与 raw 输入字段【完全相同】= 输出漂成输入形状（没做 raw→输出转换）
+        issues.append(
+            f"P1.target_schema{sorted(target)} 与【输入标注】字段完全相同——疑似输出 schema 漂成输入形状"
+            "（数据合成必须把 raw 变换成训练格式；请用 --target-example 指定输出样例确认正确输出 schema）")
+    else:
+        warnings.append("无输出样例可锚定 target_schema（建议 --target-example 提供 example.jsonl 以确定性派生）")
+
+    return GateResult(ok=not issues, issues=issues, warnings=warnings)
+
+
 def assess_implementation(impl, generated_dir) -> GateResult:
     """P2 产物自检：是否写出文件、入口是否存在且能 py_compile（语法）。"""
     issues: list[str] = []
@@ -115,3 +153,73 @@ def assess_implementation(impl, generated_dir) -> GateResult:
         warnings.append("how_to_run 为空")
 
     return GateResult(ok=not issues, issues=issues, warnings=warnings)
+
+
+# ---------------------------------------------------------------------------
+# C：P3 接地质检的聚合判定（A 逐条 + B 批级 → 布尔，读 eval.yaml 策略）
+# ---------------------------------------------------------------------------
+
+def _load_eval_cfg(config_path=None) -> dict:
+    from pathlib import Path as _P
+    import yaml
+    path = _P(config_path) if config_path else _P(__file__).resolve().parents[3] / "configs" / "eval.yaml"
+    if not path.exists():
+        return {}
+    return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("eval", {}) or {}
+
+
+def aggregate_and_judge(reviews, stats, *, config_path=None):
+    """C：合并 A（逐条接地评审）与 B（批级统计），按 eval.yaml 策略塌缩成 BatchVerdict。
+    硬信号优先：任一硬信号不达标 → passed=False（无论软信号多好）。"""
+    from ..core.schemas import BatchVerdict
+
+    cfg = _load_eval_cfg(config_path)
+    hard = cfg.get("hard", {})
+    batch = cfg.get("batch", {})
+    soft = cfg.get("soft", {})
+
+    n = len(reviews)
+    # 弃权（reviewer 解析/调用失败）移出接地率分母——别把评审仪器失误算成数据差（D3 去偏）
+    judged = [r for r in reviews if not getattr(r, "abstained", False)]
+    nj = len(judged)
+    abstain_rate = ((n - nj) / n) if n else 0.0
+    grounding_pass_rate = (sum(1 for r in judged if r.grounded) / nj) if nj else 0.0
+    avg_quality = (sum(r.quality for r in judged) / nj) if nj else 0.0
+
+    hard_failures: list[str] = []
+    soft_warnings_extra: list[str] = []
+    gmin = hard.get("grounding_pass_rate_min", 0.8)
+    if nj == 0 and n:
+        hard_failures.append(f"全部 {n} 条评审弃权（reviewer 解析/调用失败），无法判定接地——需修评审仪器")
+    elif nj and grounding_pass_rate < gmin:
+        hard_failures.append(f"接地通过率 {grounding_pass_rate:.2%} < 下限 {gmin:.0%}（已剔除 {n-nj} 条弃权）")
+    amax = hard.get("abstain_rate_max", 0.4)
+    if abstain_rate > amax:
+        soft_warnings_extra.append(
+            f"评审弃权率 {abstain_rate:.0%} 偏高（>{amax:.0%}）——reviewer 不稳，接地率可信度打折，建议修评审")
+    smin = hard.get("schema_valid_rate_min", 1.0)
+    if stats and stats.schema_valid_rate < smin:
+        hard_failures.append(f"schema 合法率 {stats.schema_valid_rate:.2%} < 下限 {smin:.0%}")
+    if stats:
+        dmax = batch.get("dedup_rate_max", 0.2)
+        if stats.dedup_rate > dmax:
+            hard_failures.append(f"重复率 {stats.dedup_rate:.2%} > 上限 {dmax:.0%}")
+        d2min = batch.get("distinct_2_min", 0.3)
+        if stats.distinct_2 < d2min:
+            hard_failures.append(f"distinct-2 {stats.distinct_2:.2f} < 下限 {d2min}")
+        rmax = batch.get("repetition_rate_max", 0.5)
+        if stats.repetition_rate > rmax:
+            hard_failures.append(f"单条重复度 {stats.repetition_rate:.2f} > 上限 {rmax}")
+
+    soft_warnings: list[str] = list(soft_warnings_extra)
+    qwarn = soft.get("quality_min_warn", 0.5)
+    if nj and avg_quality < qwarn:
+        soft_warnings.append(f"平均质量分 {avg_quality:.2f} < 告警线 {qwarn}")
+
+    passed = not hard_failures
+    if soft.get("enforce_soft", False) and soft_warnings:
+        passed = False
+
+    return BatchVerdict(
+        passed=passed, grounding_pass_rate=grounding_pass_rate, abstain_rate=abstain_rate,
+        avg_quality=avg_quality, hard_failures=hard_failures, soft_warnings=soft_warnings, stats=stats)

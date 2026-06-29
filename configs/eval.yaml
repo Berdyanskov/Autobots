@@ -1,0 +1,26 @@
+# P3 接地质检的判定策略（C 聚合 → 布尔）。硬信号走硬阈值；软信号另一套；可配置。
+# 改这里就能调松紧，不动代码（gating/quality_gate.aggregate_and_judge 读它）。
+eval:
+  # ---- 3.1 小规模生成批量 ----
+  batch_size: 6             # 单批生成（开发期小省钱；放量在 P4。注：作 --limit 传给生成器）
+  chunk_size: 4             # A 评审每 chunk 条数（逐条·并行的并行粒度）
+
+  # ---- 硬信号阈值（接地正确性，A 产出）----
+  hard:
+    grounding_pass_rate_min: 0.80   # 逐条接地通过率下限（分母已剔除 reviewer 弃权）
+    schema_valid_rate_min: 1.00     # B：schema 合法率下限（产出必须可训练）
+    abstain_rate_max: 0.40          # reviewer 弃权率上限（超过只告警：评审仪器不稳、接地率可信度打折）
+
+  # ---- 批级确定性阈值（B 产出）----
+  batch:
+    dedup_rate_max: 0.20            # 重复率上限（去重率 = 重复条占比）
+    distinct_2_min: 0.30           # distinct-2（bigram 多样性）下限
+    repetition_rate_max: 0.50      # 单条内重复度上限（均值）
+
+  # ---- 软信号（A 产出，叙述性参考，默认不卡死，只告警）----
+  soft:
+    quality_min_warn: 0.50         # 平均质量分低于此 → 告警（不直接 fail）
+    enforce_soft: false            # true 则软信号也参与硬判定
+
+  # 冲突优先级：硬信号优先（任一硬信号不达标 → fail，无论软信号多好）
+  priority: hard_first

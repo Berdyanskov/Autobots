@@ -1,0 +1,33 @@
+# 生成器代码的 conda 沙箱（refine0628-p2-capability 方案 B / B1）。
+# 现实：本环境无可用容器（非特权、iptables 被拒），故这是【依赖隔离 + 工作区限制】，
+# 不是安全隔离——生成代码以当前用户跑在平台提供的外层会话沙箱内。
+sandbox:
+  enabled: true
+  backend: conda
+  python: "3.12"
+  # 固定基座：保证 generated 代码能 `from cargorush.runtime import ...` 调模型（不含 langgraph 编排依赖）
+  # socksio 必装：本环境走 SOCKS 代理，缺它 httpx 连不上模型 API（VLM 调用全失败）
+  runtime_base: [python-dotenv, pyyaml, langchain-openai, socksio]
+
+  # ---- 环境复用（内容寻址，避免反复测试重建）----
+  shared_env: null                 # 置为某名（如 cargorush-sandbox）则所有 run 共用、只增量补包；
+                                   # null = 按依赖哈希命名 cargorush-env-<sha8(依赖)>，依赖不变即复用
+  keep_env: true                   # 跑完不删；GC 兜底磁盘
+
+  # ---- 装包 ----
+  pip_index: https://pypi.tuna.tsinghua.edu.cn/simple   # 国内镜像（已验证可装包；默认代理装包会超时）
+  pip_allowlist:                   # 先严后松：只允许数据合成常用库
+    - pillow
+    - opencv-python-headless
+    - numpy
+    - datasets
+    - tqdm
+    - orjson
+    - jsonschema
+    - imageio
+    - ijson                        # 流式解析大 json（如 OS-Atlas seeclick_web.json 434M）
+
+  # ---- 资源 / 超时 ----
+  setup_timeout_sec: 1200          # conda create + pip install 首次较慢
+  smoke_timeout_sec: 300
+  mem_limit_mb: null               # null=不设（ulimit -v 过低会让 opencv/numpy 崩）；需要时填如 16384

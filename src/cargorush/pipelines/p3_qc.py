@@ -1,0 +1,149 @@
+"""P3 v1：小规模生成 + 自动化接地质检（QC 单趟：生成 → A/B/C → 判定）。
+
+修复循环（3.3）+ IterGuard + LangGraph 循环留作 P3 v2。本模块产出：
+  dataset_batch.jsonl（3.1）、rule_check_results.json（B）、chunk_reviews/（A）、batch_review_summary.md（C）
+并返回 BatchVerdict。生成器执行复用 P2 的沙箱链路（requirements.txt → conda env）。
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from ..agents.eval_agents.chunk_review_agent import review_batch
+from ..agents.implementation_agent import (
+    _detect_entrypoint,
+    _resolve_input,
+    _run_generator,
+)
+from ..core.schemas import DesignOutput
+from ..evaluators.batch_evaluator import evaluate_batch
+from ..gating.quality_gate import _load_eval_cfg, aggregate_and_judge
+from ..runtime.sandbox import ensure_env, read_requirements
+
+
+def generate_batch(design: DesignOutput, generated_dir, *, read_roots, target_root,
+                   n: int, out_path, timeout: int = 900) -> list:
+    """3.1：跑生成器产 n 条到 out_path（沙箱感知）。返回记录列表。"""
+    gdir = Path(generated_dir)
+    entry_rel = _detect_entrypoint(gdir, design.runtime.entrypoint)
+    if not (gdir / entry_rel).exists():
+        raise RuntimeError("未找到可执行入口")
+    inp = _resolve_input((design.runtime.input_source or "").strip(), read_roots, target_root)
+    if inp is None:
+        raise RuntimeError(f"定位不到 input_source: {design.runtime.input_source!r}")
+    python_exe = None
+    reqs = read_requirements(gdir)
+    if reqs:
+        python_exe = ensure_env(reqs, log_dir=gdir.parent)["python"]
+
+    rc, tail, out = _run_generator(gdir, entry_rel, inp, n, timeout, python_exe=python_exe)
+    if rc != 0 or not out.exists():
+        raise RuntimeError(f"批量生成失败(rc={rc}): …{tail}")
+    records = [json.loads(ln) for ln in out.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    Path(out_path).write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in records), encoding="utf-8")
+    return records
+
+
+def build_failure_report(iter_dir, verdict_dict: dict, max_reasons: int = 6) -> str:
+    """把 P3 判定的硬/软信号 + 若干条失败评审理由，汇成给 3.3 修复 agent 的报错清单。"""
+    iter_dir = Path(iter_dir)
+    lines = ["【接地质检未通过——需修复的问题】"]
+    for h in verdict_dict.get("hard_failures", []):
+        lines.append(f"- [硬] {h}")
+    for w in verdict_dict.get("soft_warnings", []):
+        lines.append(f"- [软] {w}")
+    # 载入这批实际记录（把失败条的真实 Q/A 摆给修复 agent 看——比抽象理由更能定位生成器缺陷）
+    recs = {}
+    bp = iter_dir / "dataset_batch.jsonl"
+    if bp.exists():
+        for i, ln in enumerate(bp.read_text(encoding="utf-8").splitlines()):
+            if ln.strip():
+                try:
+                    recs[i] = json.loads(ln)
+                except json.JSONDecodeError:
+                    pass
+
+    def _qa_snippet(idx):
+        r = recs.get(idx)
+        if not isinstance(r, dict):
+            return ""
+        msgs = r.get("messages") or []
+        q = a = ""
+        for m in msgs:
+            if isinstance(m, dict) and isinstance(m.get("content"), str):
+                if m.get("role") == "user":
+                    q = m["content"]
+                elif m.get("role") == "assistant":
+                    a = m["content"]
+        return f"\n    Q: {q[:90].strip()}\n    A(实际生成，看它哪不对): {a[:160].strip()}"
+
+    # 收集 grounded=false 的具体理由 + 实际烂答案（最能指出生成器哪错了）
+    reasons = []
+    cdir = iter_dir / "chunk_reviews"
+    if cdir.exists():
+        for f in sorted(cdir.glob("chunk_review_*.json")):
+            try:
+                ch = json.loads(f.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                continue
+            for r in ch.get("reviews", []):
+                if not r.get("grounded") and r.get("reason"):
+                    reasons.append(f"- 第{r.get('index')}条 fail：{r['reason'][:140]}{_qa_snippet(r.get('index'))}")
+    if reasons:
+        lines.append("\n【逐条接地失败：评审理由 + 实际生成的 Q/A（据此定位生成逻辑/prompt 缺陷）】")
+        lines += reasons[:max_reasons]
+    return "\n".join(lines)
+
+
+def run_p3_qc(design: DesignOutput, generated_dir, *, read_roots, target_root, iter_dir,
+              eval_config=None, logger=None):
+    """P3 v1 QC 单趟。返回 BatchVerdict；产物写到 iter_dir。"""
+    iter_dir = Path(iter_dir)
+    cfg = _load_eval_cfg(eval_config)
+    batch_size = int(cfg.get("batch_size", 24))
+    chunk_size = int(cfg.get("chunk_size", 8))
+
+    def log(m):
+        if logger:
+            logger.info(m)
+
+    # 3.1 小规模生成（生成器可能挂——P2 gate 已 FAIL；P3 不该被带崩，优雅出 FAIL 判定）
+    log(f"P3.1 生成 {batch_size} 条…")
+    try:
+        records = generate_batch(design, generated_dir, read_roots=read_roots,
+                                 target_root=target_root, n=batch_size,
+                                 out_path=iter_dir / "dataset_batch.jsonl")
+    except Exception as e:  # noqa: BLE001
+        from ..core.schemas import BatchVerdict
+        log(f"P3.1 生成失败：{str(e)[:200]}")
+        verdict = BatchVerdict(passed=False, grounding_pass_rate=0.0,
+                               hard_failures=[f"3.1 批量生成失败（生成器跑挂）：{str(e)[:200]}"])
+        (iter_dir / "batch_review_summary.md").write_text(verdict.to_markdown(), encoding="utf-8")
+        return verdict
+    log(f"P3.1 实得 {len(records)} 条")
+
+    # B 确定性批级评估
+    stats = evaluate_batch(records, (design.target_schema.json_schema or None))
+    (iter_dir / "rule_check_results.json").write_text(
+        stats.model_dump_json(indent=2), encoding="utf-8")
+    log(f"P3.B schema合法率={stats.schema_valid_rate:.0%} 去重率={stats.dedup_rate:.0%} "
+        f"distinct-2={stats.distinct_2:.2f}")
+
+    # A 逐条接地评审（并行）
+    chunks, flat = review_batch(records, chunk_size=chunk_size, route="reviewer")
+    cdir = iter_dir / "chunk_reviews"
+    cdir.mkdir(parents=True, exist_ok=True)
+    for ch in chunks:
+        (cdir / f"chunk_review_{ch.chunk_id}.json").write_text(
+            ch.model_dump_json(indent=2), encoding="utf-8")
+    gp = (sum(1 for r in flat if r.grounded) / len(flat)) if flat else 0.0
+    log(f"P3.A 接地通过率={gp:.0%}（{sum(1 for r in flat if r.grounded)}/{len(flat)}）")
+
+    # C 聚合判定
+    verdict = aggregate_and_judge(flat, stats, config_path=eval_config)
+    (iter_dir / "batch_review_summary.md").write_text(verdict.to_markdown(), encoding="utf-8")
+    log(f"P3.C 判定={'PASS' if verdict.passed else 'FAIL'} "
+        + ("| 硬信号未达标: " + "; ".join(verdict.hard_failures) if verdict.hard_failures else ""))
+    return verdict

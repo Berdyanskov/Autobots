@@ -28,7 +28,11 @@ from cargorush.core.schemas import (  # noqa: E402
     TargetDataSchema,
     TaskDefinition,
 )
-from cargorush.gating.quality_gate import assess_design, assess_understanding  # noqa: E402
+from cargorush.gating.quality_gate import (  # noqa: E402
+    assess_cross_stage,
+    assess_design,
+    assess_understanding,
+)
 
 
 def _pu(goal="合成X", gen_exists=False, gen_steps=None):
@@ -92,6 +96,31 @@ def test_design_warns_on_thin_io_and_missing_impl():
     assert g.ok  # 都是 warning
     assert any("IO 契约" in w for w in g.warnings)
     assert any("impl" in w for w in g.warnings)
+
+
+def _pu_with_synth(fields):
+    pu = _pu()
+    pu.synthesized_data = DataSection(exists=True, fields=fields)
+    return pu
+
+
+def test_cross_stage_pass_when_fields_overlap():
+    pu = _pu_with_synth(["messages", "images", "videos"])
+    do = _do()
+    do.target_schema = TargetDataSchema(fields=[FieldSpec(name="messages", type="list", description="对话")])
+    assert assess_cross_stage(pu, do).ok
+
+
+def test_cross_stage_flags_drift_no_overlap():
+    # P0 样例是 messages/images/videos，design 却另立 image_path/section_id/md5_hash → 漂移
+    pu = _pu_with_synth(["messages", "images", "videos"])
+    do = _do()
+    do.target_schema = TargetDataSchema(fields=[
+        FieldSpec(name="image_path", type="string", description="x"),
+        FieldSpec(name="section_id", type="string", description="x"),
+        FieldSpec(name="md5_hash", type="string", description="x")])
+    g = assess_cross_stage(pu, do)
+    assert not g.ok and any("无交集" in i for i in g.issues)
 
 
 def _run_all():

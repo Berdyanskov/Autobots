@@ -14,14 +14,19 @@ from typing import Any
 import json
 import logging
 
+import shutil
+
 from ..agents.context_learning_agent import run_context_learning
 from ..agents.design_agent import run_design
-from ..agents.implementation_agent import run_implementation
+from ..agents.implementation_agent import run_implementation, run_repair, smoke_run_generator
 from ..gating.quality_gate import (
+    _load_eval_cfg,
+    assess_cross_stage,
     assess_design,
     assess_implementation,
     assess_understanding,
 )
+from ..pipelines.p3_qc import build_failure_report, run_p3_qc
 from .state import GraphState
 
 logger = logging.getLogger(__name__)
@@ -32,10 +37,63 @@ def _new_run_id() -> str:
     return "run_" + time.strftime("%Y%m%d_%H%M%S", time.localtime())
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[3]  # src/cargorush/graph/nodes.py -> 仓库根
+
+
+def _runs_root(state: GraphState) -> Path:
+    """runs 根目录：相对路径锚定到【仓库根】（而非 CWD），避免落到 src/runs/（refine0628 M1）。"""
+    rd = Path(state.get("runs_dir", "runs"))
+    return rd if rd.is_absolute() else _REPO_ROOT / rd
+
+
 def _iter_dir(state: GraphState, run_id: str, iteration: int) -> Path:
-    d = Path(state.get("runs_dir", "runs")) / run_id / f"iter_{iteration}"
+    d = _runs_root(state) / run_id / f"iter_{iteration}"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+_SAMPLE_NAMES = ("example.jsonl", "examples.jsonl", "sample.jsonl", "samples.jsonl",
+                 "example.json", "demo.jsonl")
+
+
+def _autodetect_sample(project_root) -> str:
+    """自动探测【项目内已有的合成样例文件】（输出训练格式样例）。找到返回绝对路径，否则空串。"""
+    root = Path(project_root)
+    for name in _SAMPLE_NAMES:
+        p = root / name
+        if p.is_file():
+            return str(p)
+    return ""
+
+
+def _verdict_score(v: dict) -> float:
+    """给一轮 BatchVerdict 打"接近通过"的分，用于择优保留：通过最高；否则按硬信号越少、接地率越高越好。"""
+    if v.get("passed"):
+        return 100.0 + float(v.get("grounding_pass_rate", 0.0))
+    return -len(v.get("hard_failures", [])) + float(v.get("grounding_pass_rate", 0.0))
+
+
+def _update_best(state: GraphState, iteration: int, verdict: dict) -> dict:
+    """返回更新后的 p3_best（当前轮更优则取代）。"""
+    best = dict(state.get("p3_best") or {})
+    score = _verdict_score(verdict)
+    if not best or score > best.get("score", float("-inf")):
+        best = {"iteration": iteration, "score": round(score, 3), "verdict": verdict}
+    return best
+
+
+# 验收闸墙钟上限：比 P3.1 批量(900s)早拦住"规模上才超时"的生成器，省一整轮 QC
+_ACCEPTANCE_TIMEOUT = 600
+
+
+def _acceptance_smoke(design, generated_dir, entrypoint, *, read_roots, target_root):
+    """P2/修复节点的【验收闸】：用接近 P3 batch_size 的 limit 真跑（agent 内循环 run_smoke 仍 limit=2 快迭代）。
+    这样"--limit 2 能过、batch 规模超时/崩"的生成器在【验收阶段】就被拦，触发修复而非浪费一轮 QC。"""
+    cfg = _load_eval_cfg()
+    limit = min(int(cfg.get("batch_size", 6)), 8)  # 取 batch_size、封顶 8 控成本
+    return smoke_run_generator(design, generated_dir, entrypoint,
+                               read_roots=read_roots, target_root=target_root,
+                               limit=limit, timeout=_ACCEPTANCE_TIMEOUT)
 
 
 def p0_context_learning_node(state: GraphState) -> dict[str, Any]:
@@ -87,17 +145,41 @@ def p1_design_node(state: GraphState) -> dict[str, Any]:
     run_id = state.get("run_id") or _new_run_id()
     iteration = state.get("iteration", 0)
     iter_dir = _iter_dir(state, run_id, iteration)
-    runs_root = Path(state.get("runs_dir", "runs")) / run_id
+    runs_root = _runs_root(state) / run_id
 
+    # 输出契约【确定性派生】：从合成样例文件（--target-example 或自动探测项目内 example.jsonl）
+    # 抽出 target_schema，强制覆盖、移出 P0 飘忽的 synthesized 分类（refine0628-output-schema-drift）。
+    from ..agents.design_agent import derive_target_schema
+    target_example = (state.get("target_example") or "").strip() or _autodetect_sample(project_root)
+    anchor = derive_target_schema(target_example) if target_example else None
+    if anchor:
+        logger.info("P1 [target_schema 从合成样例确定性派生] %s -> %s",
+                    Path(target_example).name, [f.name for f in anchor.fields])
+
+    # C1（refine0628）：design【不】拿 extra_read_roots——P0 广探发现任务即可，design 拿到数据湖
+    # 会被海量文件名带偏、重新发现一个错任务。工具权限按阶段差异化。
     design = run_design(
         understanding, project_root,
         version=iteration + 1,          # review_instruction_v{iter+1}
         runs_root=runs_root,
         output_dir=iter_dir,
-        extra_read_roots=state.get("extra_read_roots"),
+        target_schema_anchor=anchor,
     )
 
-    gate = assess_design(design)  # 确定性自检闸
+    # 显式 pin：P0 对"精确挑出标注文件"非确定性，允许用户覆盖 input_source（最稳）
+    override = (state.get("input_source_override") or "").strip()
+    if override:
+        design.runtime.input_source = override
+        (iter_dir / "design_output.json").write_text(
+            design.model_dump_json(indent=2), encoding="utf-8")
+        logger.info("P1 [input_source 被显式 pin 覆盖] -> %s", override)
+
+    gate = assess_design(design)
+    cross = assess_cross_stage(understanding, design,  # 跨阶段一致性（C3 + 输出契约确定性锚）
+                               output_fields=[f.name for f in anchor.fields] if anchor else None)
+    gate.issues += cross.issues
+    gate.warnings += cross.warnings
+    gate.ok = gate.ok and cross.ok
     (iter_dir / "p1_gate.json").write_text(
         json.dumps(gate.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
     logger.info("P1 %s", gate.summary())
@@ -133,7 +215,13 @@ def p2_implementation_node(state: GraphState) -> dict[str, Any]:
         extra_read_roots=state.get("extra_read_roots"),
         output_path=iter_dir / "implementation.md")
 
-    gate = assess_implementation(impl, generated_dir)  # 含入口 py_compile 校验
+    gate = assess_implementation(impl, generated_dir)  # 静态：写出 + 入口 py_compile
+    # 最强 gate：验收闸（batch 级 limit）真跑 + 按 P1.target_schema 校验（catches 规模上才超时/崩）
+    smoke = _acceptance_smoke(design, generated_dir, impl.entrypoint,
+                              read_roots=state.get("extra_read_roots"), target_root=project_root)
+    gate.issues += smoke.issues
+    gate.warnings += smoke.warnings
+    gate.ok = gate.ok and smoke.ok
     (iter_dir / "p2_gate.json").write_text(
         json.dumps(gate.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
     logger.info("P2 %s", gate.summary())
@@ -142,3 +230,113 @@ def p2_implementation_node(state: GraphState) -> dict[str, Any]:
         "implementation": impl,
         "p2_gate": gate.to_dict(),
     }
+
+
+def p3_qc_node(state: GraphState) -> dict[str, Any]:
+    """P3 节点（v1 QC 单趟）：小规模生成 → A/B/C 接地质检 → 布尔判定。
+
+    读：design（必需）、project_root、run_id、runs_dir、iteration、extra_read_roots
+    写：p3_verdict
+    """
+    design = state.get("design")
+    if design is None:
+        raise ValueError("GraphState 缺少 design（需先跑 P1/P2）")
+    project_root = state.get("project_root")
+    if not project_root:
+        raise ValueError("GraphState 缺少 project_root")
+
+    run_id = state.get("run_id") or _new_run_id()
+    iteration = state.get("iteration", 0)
+    iter_dir = _iter_dir(state, run_id, iteration)
+    generated_dir = iter_dir / "generated"
+
+    # 验收闸已 FAIL（生成器没跑通/超时）→ 不必再花时间 QC（必然 0 条/超时），直接出 FAIL 判定、
+    # 把闸的报错带进失败报告供修复用，省一整轮无谓的 batch 生成。
+    p2g = state.get("p2_gate") or {}
+    if p2g and not p2g.get("ok", True):
+        from ..core.schemas import BatchVerdict
+        verdict = BatchVerdict(passed=False, grounding_pass_rate=0.0,
+                               hard_failures=["生成器未通过验收闸，跳过质检直接判 FAIL：" + "; ".join(p2g.get("issues", []))[:200]])
+        (iter_dir / "batch_review_summary.md").write_text(verdict.to_markdown(), encoding="utf-8")
+        logger.info("P3 [QC iter=%d 跳过：验收闸未过] %s", iteration, p2g.get("issues"))
+        history = list(state.get("p3_history", []))
+        history.append({"iteration": iteration, "passed": False, "grounding_pass_rate": 0.0})
+        vd = verdict.model_dump()
+        return {"p3_verdict": vd, "p3_history": history,
+                "p3_best": _update_best(state, iteration, vd)}
+
+    verdict = run_p3_qc(
+        design, generated_dir,
+        read_roots=state.get("extra_read_roots"),
+        target_root=project_root,
+        iter_dir=iter_dir,
+        logger=logger)
+    logger.info("P3 [QC iter=%d %s] | 接地通过率 %.0f%%", iteration,
+                "PASS" if verdict.passed else "FAIL", verdict.grounding_pass_rate * 100)
+
+    history = list(state.get("p3_history", []))
+    history.append({"iteration": iteration, "passed": verdict.passed,
+                    "grounding_pass_rate": round(verdict.grounding_pass_rate, 3)})
+    vd = verdict.model_dump()
+    best = _update_best(state, iteration, vd)
+    if best.get("iteration") == iteration:
+        logger.info("P3 [iter=%d 刷新最佳] score=%.3f", iteration, best.get("score", 0))
+    return {"p3_verdict": vd, "p3_history": history, "p3_best": best}
+
+
+def p3_check_edge(state: GraphState) -> str:
+    """P3_Check 条件边：质检通过 → 收尾(pass)；否则 → 修复(repair)。"""
+    v = state.get("p3_verdict") or {}
+    return "pass" if v.get("passed") else "repair"
+
+
+def p3_repair_node(state: GraphState) -> dict[str, Any]:
+    """3.3 修复：据质检报错，在【上一轮生成器】基础上针对性修复，产出新 iter 的生成器。
+
+    读：design、p3_verdict、iteration、project_root、extra_read_roots
+    写：iteration(+1)、implementation、p2_gate（修复后再过一道试跑闸）
+    """
+    design = state.get("design")
+    project_root = state.get("project_root")
+    run_id = state.get("run_id") or _new_run_id()
+    cur_iter = state.get("iteration", 0)
+    new_iter = cur_iter + 1
+
+    # keep-best：从【迄今最佳】迭代的生成器出发修复（而非可能已 regress 的 latest），
+    # 并据【最佳那轮】的质检报错来修——避免坏修复在 regression 上累加、葬送好结果。
+    best = state.get("p3_best") or {}
+    src_iter = best.get("iteration", cur_iter)
+    src_dir = _iter_dir(state, run_id, src_iter)
+    new_dir = _iter_dir(state, run_id, new_iter)
+    new_gen = new_dir / "generated"
+    if new_gen.exists():
+        shutil.rmtree(new_gen)
+    shutil.copytree(src_dir / "generated", new_gen, ignore=shutil.ignore_patterns("__pycache__"))
+
+    report = build_failure_report(src_dir, best.get("verdict") or state.get("p3_verdict") or {})
+    logger.info("P3.3 [修复 iter %d→%d，从最佳 iter %d 出发] 据报错修复生成器…",
+                cur_iter, new_iter, src_iter)
+    impl = run_repair(design, project_root, generated_dir=new_gen, failure_report=report,
+                      extra_read_roots=state.get("extra_read_roots"),
+                      output_path=new_dir / "implementation.md")
+    (new_dir / "generator_patch.md").write_text(
+        f"# Generator Patch (从最佳 iter {src_iter} → iter {new_iter})\n\n"
+        f"## 修复针对的质检报错（来自 iter {src_iter}）\n\n{report}\n\n"
+        f"## 修复说明\n\n{impl.notes or '-'}\n", encoding="utf-8")
+
+    # 修复后再过验收闸（batch 级 limit，确保规模上也跑通、不会在 P3.1 才超时）
+    smoke = _acceptance_smoke(design, new_gen, impl.entrypoint,
+                              read_roots=state.get("extra_read_roots"), target_root=project_root)
+    (new_dir / "p2_gate.json").write_text(
+        json.dumps(smoke.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    logger.info("P3.3 [修复后试跑闸] %s", smoke.summary())
+
+    return {"iteration": new_iter, "implementation": impl, "p2_gate": smoke.to_dict()}
+
+
+def iterguard_edge(state: GraphState) -> str:
+    """IterGuard 条件边：未到最大迭代 → 继续(continue) 回 P3 再质检；到顶 → 强制退出(stop)转人工。"""
+    if state.get("iteration", 0) < state.get("max_iterations", 3):
+        return "continue"
+    logger.info("IterGuard [到达最大迭代 %d，强制退出转人工]", state.get("max_iterations", 3))
+    return "stop"

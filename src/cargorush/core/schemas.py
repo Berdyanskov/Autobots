@@ -198,6 +198,7 @@ class TargetDataSchema(BaseModel):
     fields: list[FieldSpec] = Field(default_factory=list, description="字段列表")
     json_schema: dict = Field(default_factory=dict,
                               description="标准 JSON Schema（供 B 确定性校验，可空）")
+    example: Optional[dict] = Field(None, description="一条真实输出样例（确定性派生时填入，供 P2 对齐格式）")
     notes: str = Field("", description="格式约束 / 字段间关系")
 
 
@@ -425,4 +426,74 @@ class ImplementationOutput(BaseModel):
             "",
             *_render_assumptions(self.assumptions, self.blocking_questions),
         ]
+        return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# P3 接地质检的结构化契约（A 逐条评审 / B 批级统计 / C 聚合判定）
+# ---------------------------------------------------------------------------
+
+class GroundingReview(BaseModel):
+    """A：单条记录的接地评审结果。硬信号 = grounded；软信号 = quality/complexity。"""
+    index: int = Field(description="该条在批次中的下标")
+    grounded: bool = Field(description="硬信号：描述/答案是否真正对应输入（如图中 bbox 内元素）")
+    abstained: bool = Field(False, description="评审弃权（reviewer 解析失败/调用失败，非数据问题）——应移出接地率分母，不计 fail")
+    quality: float = Field(0.5, description="软信号：内容质量 0~1")
+    complexity: float = Field(0.5, description="软信号：复杂度/信息量 0~1")
+    reason: str = Field("", description="判定简要理由（尤其 fail 的原因）")
+
+
+class ChunkReview(BaseModel):
+    """A：一个 chunk 的逐条评审。"""
+    chunk_id: int = Field(description="chunk 序号")
+    reviews: list[GroundingReview] = Field(default_factory=list)
+
+
+class BatchStats(BaseModel):
+    """B：批级确定性统计（死脚本产出，可复现）。"""
+    total: int = 0
+    schema_valid: int = 0
+    schema_valid_rate: float = 1.0
+    dedup_rate: float = 0.0          # 重复条占比
+    distinct_1: float = 1.0          # distinct-unigram
+    distinct_2: float = 1.0          # distinct-bigram
+    avg_len: float = 0.0             # 文本平均长度（字符）
+    repetition_rate: float = 0.0     # 单条内重复度均值
+    issues: list[str] = Field(default_factory=list)
+
+
+class BatchVerdict(BaseModel):
+    """C：聚合判定结果。"""
+    passed: bool = Field(description="质检是否通过（按 eval.yaml 策略）")
+    grounding_pass_rate: float = Field(0.0, description="接地通过率 = grounded / 已判定条数（已剔除 abstain）")
+    abstain_rate: float = Field(0.0, description="评审弃权占比（reviewer 解析/调用失败，不计入接地率分母）")
+    avg_quality: float = 0.0
+    hard_failures: list[str] = Field(default_factory=list, description="未达标的硬信号")
+    soft_warnings: list[str] = Field(default_factory=list)
+    stats: Optional[BatchStats] = None
+
+    def to_markdown(self) -> str:
+        lines = [
+            "# Batch Review Summary (P3 接地质检)",
+            "",
+            f"- **判定**：{'✅ 通过' if self.passed else '❌ 不通过'}",
+            f"- 接地通过率：{self.grounding_pass_rate:.2%}（已剔除弃权）",
+            f"- 评审弃权率：{self.abstain_rate:.2%}（reviewer 解析/调用失败，不计入接地率分母）",
+            f"- 平均质量分：{self.avg_quality:.2f}",
+        ]
+        if self.stats:
+            s = self.stats
+            lines += [
+                "",
+                "## B 批级统计",
+                f"- schema 合法率：{s.schema_valid_rate:.2%}（{s.schema_valid}/{s.total}）",
+                f"- 重复率：{s.dedup_rate:.2%}",
+                f"- distinct-1 / distinct-2：{s.distinct_1:.2f} / {s.distinct_2:.2f}",
+                f"- 平均长度：{s.avg_len:.0f} 字符；单条重复度：{s.repetition_rate:.2f}",
+                *([f"- ⚠️ {i}" for i in s.issues]),
+            ]
+        if self.hard_failures:
+            lines += ["", "## 硬信号未达标", *[f"- ❌ {h}" for h in self.hard_failures]]
+        if self.soft_warnings:
+            lines += ["", "## 软信号告警", *[f"- ⚠️ {w}" for w in self.soft_warnings]]
         return "\n".join(lines)

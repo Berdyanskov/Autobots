@@ -64,6 +64,65 @@ def test_runtime_image_data_url():
     assert _image_data_url(None, "QUJD").startswith("data:image/jpeg;base64,QUJD")
 
 
+def test_resolve_input_finds_file_under_root():
+    from cargorush.agents.implementation_agent import _resolve_input
+    base = Path(tempfile.mkdtemp())
+    (base / "sub").mkdir()
+    (base / "sub" / "data.jsonl").write_text('{"a":1}\n', encoding="utf-8")
+    # 相对路径 + read_roots 解析到真实文件
+    got = _resolve_input("sub/data.jsonl", [str(base)], ".")
+    assert got is not None and got.name == "data.jsonl"
+    # 定位不到返回 None
+    assert _resolve_input("nope/x.jsonl", [str(base)], ".") is None
+    assert _resolve_input("", None, ".") is None
+
+
+def test_detect_entrypoint_prefers_sh_then_generator():
+    from cargorush.agents.implementation_agent import _detect_entrypoint
+    g = Path(tempfile.mkdtemp())
+    (g / "generator.py").write_text("x=1\n")
+    (g / "run.sh").write_text("#!/bin/bash\n")
+    (g / "stage1.py").write_text("y=1\n")
+    # declared 存在 → 用 declared
+    assert _detect_entrypoint(g, "generated/generator.py") == "generator.py"
+    # declared 不存在 → 优先 run.sh
+    assert _detect_entrypoint(g, "generated/nope.py") == "run.sh"
+
+
+def test_smoke_flags_stub_generator_without_model_call():
+    # 生成器不引用 cargorush.runtime/llm_* → 疑似 stub，gate 必须 FAIL（早于真跑）
+    from cargorush.agents.implementation_agent import smoke_run_generator
+    from cargorush.core.schemas import (DesignOutput, TargetDataSchema, FieldSpec,
+                                        GeneratorPrompt, GeneratorRuntime, ModelRouting)
+    g = Path(tempfile.mkdtemp())
+    (g / "generator.py").write_text(
+        "import json, argparse\n# 直接回显，不调模型\nprint('stub')\n", encoding="utf-8")
+    do = DesignOutput(
+        target_schema=TargetDataSchema(fields=[FieldSpec(name="a", type="string", description="x")]),
+        generator_prompt=GeneratorPrompt(system_prompt="s", user_template="t"),
+        runtime=GeneratorRuntime(input_source="x.jsonl"),
+        model_routing=ModelRouting(generator="generator"))
+    res = smoke_run_generator(do, g, "generated/generator.py", target_root=".", limit=1)
+    assert res.ok is False
+    assert any("stub" in i or "未调用模型" in i for i in res.issues)
+
+
+def test_check_media_paths_flags_relative_and_missing():
+    from cargorush.agents.implementation_agent import _check_media_paths
+    g = Path(tempfile.mkdtemp())
+    real = g / "ok.png"
+    real.write_text("x")
+    recs = [
+        {"images": [str(real)]},                       # 绝对且存在 -> ok
+        {"images": ["runs/abc/marked/foo.jpg"]},       # 相对 -> flag
+        {"images": ["/nope/missing_xyz.png"]},         # 绝对但不存在 -> flag
+    ]
+    issues = _check_media_paths(recs)
+    assert any("相对" in i for i in issues)
+    assert any("不存在" in i for i in issues)
+    assert _check_media_paths([{"images": [str(real)]}]) == []
+
+
 def test_p0_p1_p2_graph_compiles():
     from cargorush.graph.build_graph import build_p0_p1_p2_graph
     nodes = set(build_p0_p1_p2_graph().get_graph().nodes)

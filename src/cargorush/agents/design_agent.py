@@ -143,35 +143,130 @@ def build_design_agent(target_project_root: str | Path, runs_root: str | Path | 
     return create_agent(model, tools=tools, system_prompt=SYSTEM_PROMPT)
 
 
+def _first_record(path: Path):
+    """读样例文件首条记录（兼容 jsonl / json 数组）。失败返回 None。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    try:
+                        return json.loads(line)
+                    except json.JSONDecodeError:
+                        break  # 可能是 json 数组，落到下面整读
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if isinstance(data, list) and data:
+            return data[0]
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _jtype(v) -> str:
+    return {list: "array", dict: "object", str: "string", bool: "boolean",
+            int: "integer", float: "number"}.get(type(v), "string")
+
+
+def derive_target_schema(sample_path):
+    """从【已有合成样例文件】确定性派生 target_schema（结构契约不靠 LLM 判断，refine0628-output-schema-drift）。
+    失败返回 None。"""
+    from ..core.schemas import FieldSpec, TargetDataSchema
+    rec = _first_record(Path(sample_path))
+    if not isinstance(rec, dict) or not rec:
+        return None
+    fields = [FieldSpec(name=k, type=_jtype(v),
+                        description=f"来自合成样例 {Path(sample_path).name} 的字段（确定性派生）")
+              for k, v in rec.items()]
+    schema = {"type": "object",
+              "properties": {k: {"type": _jtype(v)} for k, v in rec.items()},
+              "required": list(rec.keys())}
+    return TargetDataSchema(fields=fields, json_schema=schema, example=rec)
+
+
+def _design_brief(pu: ProjectUnderstanding, output_anchor=None) -> str:
+    """注入 P0 报告 + 任务锚（goal/输出样例字段）+ 运行时能力约束（C1/H3 防漂移）。
+    output_anchor（从合成样例确定性派生的 TargetDataSchema）优先；【绝不回退 raw.fields】——
+    raw 是输入形状，永远不可能是正确的输出 schema（refine0628-output-schema-drift §3.1）。"""
+    import json as _json
+
+    from ..runtime import RUNTIME_CAPABILITIES
+
+    syn = pu.synthesized_data
+    raw = pu.raw_data
+    if output_anchor is not None:
+        out_fields = [f.name for f in output_anchor.fields]
+        out_example = output_anchor.example
+    else:
+        out_fields = syn.fields            # 只用 synthesized；【不再 or raw.fields】
+        out_example = syn.example
+    return (
+        "请据下面 P0《项目理解报告》完成 P1 生成器与质检方案设计，产出 DesignOutput。\n\n"
+        "【硬约束·任务锚定】本设计【只为】这个目标服务，禁止另立新任务：\n"
+        f"- P0.task.goal：{pu.task.goal}\n"
+        "- 【输出】target_schema 必须贴合【已合成样例(最终训练格式)】的字段集："
+        f"{out_fields or '未知——必须是训练格式(如 messages/images/videos)，【严禁】用 raw 输入标注字段(img_filename/bbox 等)当输出'}\n"
+        f"  样例：{_json.dumps(out_example, ensure_ascii=False)}\n"
+        "  （可增列，但样例核心字段必须保留；不要凭输入标注/目录结构另造一套字段。）\n"
+        "  target_schema = 最终训练格式；生成流程可用中间表示，但 generation_plan 的【最后一步】必须是"
+        "『组装成 target_schema 格式』，保证产出可直接训练。\n"
+        "- 【数据质量】设计的生成要让每条产出对【输入】真正接地、有信息量、能被质检客观判定；"
+        "避免无信息/占位式/自我重复的产出。\n"
+        "- 【输入】runtime.input_source 必须指向 P0 的【原始输入数据】（raw_data，是待加工素材，不是已合成样例文件）："
+        f"path={raw.path or '未知'}，字段={raw.fields or '未知'}。\n"
+        "  ⚠️ input_source 只能是【裸文件路径】（绝对路径，或相对原始数据根的路径），"
+        "【不要】带条数/字段/任何说明文字或括号注释——它会被直接当文件路径打开。\n"
+        "  生成器做『读原始数据 → 加工 → 产出 target_schema 形状』的转换；输入字段【可不同于】输出字段，别把两者混为一谈。\n\n"
+        "【运行时能力约束】生成器/评审将运行在如下环境，设计的每一步都不得超出它：\n"
+        f"{RUNTIME_CAPABILITIES}\n\n"
+        "=== P0 项目理解报告 ===\n" + pu.to_markdown()
+    )
+
+
 def run_design(understanding: ProjectUnderstanding, target_project_root: str | Path, *,
                version: int = 1, runs_root: str | Path | None = None,
                output_dir: str | Path | None = None, model=None,
                extra_read_roots: list[str] | None = None,
-               refine_rounds: int = 1) -> DesignOutput:
+               refine_rounds: int = 1, target_schema_anchor=None) -> DesignOutput:
     """跑一次 P1：基于 P0 理解产出 DesignOutput，并按需写出三份产物到 output_dir。
 
     refine_rounds：自检闸发现【硬问题】（必填字段空）时有界再投几轮（默认 1）。
+    target_schema_anchor：从合成样例【确定性派生】的 TargetDataSchema；给定则【强制覆盖】design.target_schema
+    （结构契约不靠 LLM，refine0628-output-schema-drift），并作为输出锚注入 brief。
     """
-    from ..gating.quality_gate import assess_design
+    from ..gating.quality_gate import assess_cross_stage, assess_design
 
     root = Path(target_project_root).resolve()
     if model is None:
         model = get_model_for_agent(AGENT_NAME)
     agent = build_design_agent(root, runs_root=runs_root, model=model,
                                extra_read_roots=extra_read_roots)
-    ctx = understanding.to_markdown()
-    messages = [{"role": "user",
-                 "content": "以下是 P0 阶段产出的《项目理解报告》。请据此完成 P1 生成器与质检方案设计，"
-                            f"产出 DesignOutput。\n\n{ctx}"}]
-    design = invoke_structured_agent(agent, model, messages, DesignOutput)
+
+    def _anchor(d):  # 确定性覆盖输出契约
+        if target_schema_anchor is not None:
+            d.target_schema = target_schema_anchor
+        return d
+
+    messages = [{"role": "user", "content": _design_brief(understanding, target_schema_anchor)}]
+    design = _anchor(invoke_structured_agent(agent, model, messages, DesignOutput))
+
+    _anchor_fields = [f.name for f in target_schema_anchor.fields] if target_schema_anchor else None
+
+    def _combined_gate(d):  # 必填项 + 跨阶段一致性（C3）一起判
+        g = assess_design(d)
+        c = assess_cross_stage(understanding, d, output_fields=_anchor_fields)
+        g.issues += c.issues
+        g.ok = g.ok and c.ok
+        return g
 
     for _ in range(max(0, refine_rounds)):
-        gate = assess_design(design)
+        gate = _combined_gate(design)
         if gate.ok:
             break
         messages = messages + [{"role": "user", "content":
-            "上一轮以下【必填项】仍空缺，请补全后重新总结：\n" + "\n".join("- " + i for i in gate.issues)}]
-        design = invoke_structured_agent(agent, model, messages, DesignOutput)
+            "上一轮设计有以下问题，请修正后重新总结（务必让 target_schema 贴合 P0 已合成样例的字段，"
+            "且本设计就是为 P0 的 task.goal 服务，不要另立新任务）：\n"
+            + "\n".join("- " + i for i in gate.issues)}]
+        design = _anchor(invoke_structured_agent(agent, model, messages, DesignOutput))
 
     if output_dir is not None:
         d = Path(output_dir)
