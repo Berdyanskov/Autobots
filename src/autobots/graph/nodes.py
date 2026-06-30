@@ -92,14 +92,30 @@ def _update_best(state: GraphState, iteration: int, verdict: dict) -> dict:
 _ACCEPTANCE_TIMEOUT = 600
 
 
+_EVAL_GEN_BUDGET = 900  # P3.1 按 eval 量生成的墙钟预算（与 generate_batch 默认 timeout 一致）
+
+
 def _acceptance_smoke(design, generated_dir, entrypoint, *, read_roots, target_root):
-    """P2/修复节点的【验收闸】：用接近 P3 batch_size 的 limit 真跑（agent 内循环 run_smoke 仍 limit=2 快迭代）。
-    这样"--limit 2 能过、batch 规模超时/崩"的生成器在【验收阶段】就被拦，触发修复而非浪费一轮 QC。"""
+    """P2/修复节点的【验收闸】：用 gen_batch 量级真跑（agent 内循环 run_smoke 仍 limit=2 快迭代）。
+    并按耗时【外推到 eval 量级】——"gen 量能过、eval 量会超时"的生成器在验收阶段就被拦（refine0630 §9 P2），
+    而非到 P3.1 才崩、白烧一轮。"""
+    import time
     cfg = _load_eval_cfg()
-    limit = min(int(cfg.get("batch_size", 6)), 8)  # 取 batch_size、封顶 8 控成本
-    return smoke_run_generator(design, generated_dir, entrypoint,
-                               read_roots=read_roots, target_root=target_root,
-                               limit=limit, timeout=_ACCEPTANCE_TIMEOUT)
+    gen_n = int(cfg.get("gen_batch_size", cfg.get("batch_size", 8)))
+    eval_n = int(cfg.get("eval_batch_size", cfg.get("batch_size", gen_n)))
+    t0 = time.monotonic()
+    res = smoke_run_generator(design, generated_dir, entrypoint, read_roots=read_roots,
+                              target_root=target_root, limit=gen_n, timeout=_ACCEPTANCE_TIMEOUT)
+    elapsed = time.monotonic() - t0
+    # 线性外推（含固定开销，偏保守）；超预算 1.5×（给固定开销外推留余量）才拦，免误杀高固定开销/低单条成本者
+    if res.ok and gen_n > 0 and eval_n > gen_n:
+        est = elapsed / gen_n * eval_n
+        if est > 1.5 * _EVAL_GEN_BUDGET:
+            res.ok = False
+            res.issues.append(
+                f"按 gen 量({gen_n}条 {elapsed:.0f}s)外推，eval 量({eval_n}条)约需 {est:.0f}s ＞ 预算 {_EVAL_GEN_BUDGET}s"
+                "——放大后会超时；请提速（流式取前 N、限调用次数、一次性重活缓存）")
+    return res
 
 
 def p0_context_learning_node(state: GraphState) -> dict[str, Any]:
@@ -288,6 +304,16 @@ def p3_qc_node(state: GraphState) -> dict[str, Any]:
     if best.get("iteration") == iteration:
         logger.info("P3 [iter=%d 刷新最佳] score=%.3f", iteration, best.get("score", 0))
     return {"p3_verdict": vd, "p3_history": history, "p3_best": best}
+
+
+def p1_gate_edge(state: GraphState) -> str:
+    """P1 设计自检闸有【硬 issue】（如 target_schema 漂成输入形状）→ halt 转人工，
+    别让坏契约白烧整轮 P2(代码生成+验收)+P3(生成+评审)（refine0630 §9 P1）。否则 continue。"""
+    g = state.get("p1_gate") or {}
+    if g.get("ok", True):
+        return "continue"
+    logger.warning("P1 [gate 有硬 issue，拦车转人工，不下跑 P2/P3]：%s", g.get("issues"))
+    return "halt"
 
 
 def p3_check_edge(state: GraphState) -> str:

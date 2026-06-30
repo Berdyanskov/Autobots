@@ -40,7 +40,16 @@ def generate_batch(design: DesignOutput, generated_dir, *, read_roots, target_ro
     rc, tail, out = _run_generator(gdir, entry_rel, inp, n, timeout, python_exe=python_exe)
     if rc != 0 or not out.exists():
         raise RuntimeError(f"批量生成失败(rc={rc}): …{tail}")
-    records = [json.loads(ln) for ln in out.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    # 逐行解析、坏行跳过计数（一行坏不丢整批——refine0630 §9 P4）
+    records, bad = [], 0
+    for ln in out.read_text(encoding="utf-8").splitlines():
+        if ln.strip():
+            try:
+                records.append(json.loads(ln))
+            except json.JSONDecodeError:
+                bad += 1
+    if bad:
+        print(f"[generate_batch] 跳过 {bad} 个非法 JSON 行，保留 {len(records)} 条", flush=True)
     Path(out_path).write_text(
         "\n".join(json.dumps(r, ensure_ascii=False) for r in records), encoding="utf-8")
     return records
@@ -119,7 +128,7 @@ def run_p3_qc(design: DesignOutput, generated_dir, *, read_roots, target_root, i
     """P3 v1 QC 单趟。返回 BatchVerdict；产物写到 iter_dir。"""
     iter_dir = Path(iter_dir)
     cfg = _load_eval_cfg(eval_config)
-    batch_size = int(cfg.get("batch_size", 24))
+    batch_size = int(cfg.get("eval_batch_size", cfg.get("batch_size", 24)))  # 质检只信 eval 量
     chunk_size = int(cfg.get("chunk_size", 8))
 
     def log(m):

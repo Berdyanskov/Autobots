@@ -109,6 +109,13 @@ def test_p3_graph_compiles():
     assert build_p0_p1_p2_p3_graph() is not None
 
 
+def test_p1_gate_edge_halts_on_hard_issue():
+    from autobots.graph.nodes import p1_gate_edge
+    assert p1_gate_edge({"p1_gate": {"ok": False, "issues": ["target==raw"]}}) == "halt"
+    assert p1_gate_edge({"p1_gate": {"ok": True}}) == "continue"
+    assert p1_gate_edge({}) == "continue"  # 缺省不拦
+
+
 def test_p3_loop_graph_and_edges():
     from autobots.graph.build_graph import build_p0_p1_p2_p3loop_graph
     from autobots.graph.nodes import iterguard_edge, p3_check_edge

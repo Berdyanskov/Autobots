@@ -14,12 +14,16 @@ from .nodes import (
     iterguard_edge,
     p0_context_learning_node,
     p1_design_node,
+    p1_gate_edge,
     p2_implementation_node,
     p3_check_edge,
     p3_qc_node,
     p3_repair_node,
 )
 from .state import GraphState
+
+# P1 自检闸硬 issue → halt 转人工（拦车，不白烧下游）；否则进 P2。三图复用。
+_P1_BRANCH = {"continue": "p2_implementation", "halt": END}
 
 
 def build_p0_graph(checkpointer=None):
@@ -69,7 +73,7 @@ def build_p0_p1_p2_graph(checkpointer=None):
     g.add_node("p2_implementation", p2_implementation_node)
     g.add_edge(START, "p0_context_learning")
     g.add_edge("p0_context_learning", "p1_design")
-    g.add_edge("p1_design", "p2_implementation")
+    g.add_conditional_edges("p1_design", p1_gate_edge, _P1_BRANCH)
     g.add_edge("p2_implementation", END)
     return g.compile(checkpointer=checkpointer)
 
@@ -83,7 +87,7 @@ def build_p0_p1_p2_p3_graph(checkpointer=None):
     g.add_node("p3_qc", p3_qc_node)
     g.add_edge(START, "p0_context_learning")
     g.add_edge("p0_context_learning", "p1_design")
-    g.add_edge("p1_design", "p2_implementation")
+    g.add_conditional_edges("p1_design", p1_gate_edge, _P1_BRANCH)
     g.add_edge("p2_implementation", "p3_qc")
     g.add_edge("p3_qc", END)
     return g.compile(checkpointer=checkpointer)
@@ -100,7 +104,7 @@ def build_p0_p1_p2_p3loop_graph(checkpointer=None):
     g.add_node("p3_repair", p3_repair_node)
     g.add_edge(START, "p0_context_learning")
     g.add_edge("p0_context_learning", "p1_design")
-    g.add_edge("p1_design", "p2_implementation")
+    g.add_conditional_edges("p1_design", p1_gate_edge, _P1_BRANCH)
     g.add_edge("p2_implementation", "p3_qc")
     g.add_conditional_edges("p3_qc", p3_check_edge, {"pass": END, "repair": "p3_repair"})
     g.add_conditional_edges("p3_repair", iterguard_edge, {"continue": "p3_qc", "stop": END})
