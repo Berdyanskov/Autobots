@@ -7,6 +7,10 @@ eval:
   eval_batch_size: 50       # 质检评估批：接地率/多样性只在它上面算（够大才反映真实质量）
   gen_batch_size: 8         # 验收闸/开发试跑批（小、快；P2/修复验收闸用它）
   chunk_size: 10            # A 评审每 chunk 条数（逐条·并行的并行粒度）
+  # eval 生成墙钟预算随 batch 缩放（refine0630：固定 900 对 batch 50 太小；VLM 慢，N 条需 N×延迟）：
+  # 预算 = gen_time_base_sec + gen_time_per_record_sec × eval_batch_size
+  gen_time_base_sec: 300        # 固定开销（建索引/装环境等）
+  gen_time_per_record_sec: 40   # 每条预算（VLM 延迟留余量；生成器并发 parallel_map 后会远快于此）
 
   # ---- 硬信号阈值（接地正确性，A 产出）----
   hard:

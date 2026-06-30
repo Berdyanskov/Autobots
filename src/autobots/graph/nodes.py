@@ -25,6 +25,7 @@ from ..gating.quality_gate import (
     assess_design,
     assess_implementation,
     assess_understanding,
+    eval_gen_budget,
 )
 from ..pipelines.p3_qc import build_failure_report, run_p3_qc
 from .state import GraphState
@@ -115,29 +116,30 @@ def ledger_text(history: list) -> str:
 _ACCEPTANCE_TIMEOUT = 600
 
 
-_EVAL_GEN_BUDGET = 900  # P3.1 按 eval 量生成的墙钟预算（与 generate_batch 默认 timeout 一致）
-
-
 def _acceptance_smoke(design, generated_dir, entrypoint, *, read_roots, target_root):
     """P2/修复节点的【验收闸】：用 gen_batch 量级真跑（agent 内循环 run_smoke 仍 limit=2 快迭代）。
     并按耗时【外推到 eval 量级】——"gen 量能过、eval 量会超时"的生成器在验收阶段就被拦（refine0630 §9 P2），
-    而非到 P3.1 才崩、白烧一轮。"""
+    而非到 P3.1 才崩、白烧一轮。预算随 batch 缩放（eval_gen_budget），并以单条耗时为准减固定开销偏差。"""
     import time
     cfg = _load_eval_cfg()
     gen_n = int(cfg.get("gen_batch_size", cfg.get("batch_size", 8)))
     eval_n = int(cfg.get("eval_batch_size", cfg.get("batch_size", gen_n)))
+    budget = eval_gen_budget(cfg)
+    base = int(cfg.get("gen_time_base_sec", 300))
     t0 = time.monotonic()
     res = smoke_run_generator(design, generated_dir, entrypoint, read_roots=read_roots,
                               target_root=target_root, limit=gen_n, timeout=_ACCEPTANCE_TIMEOUT)
     elapsed = time.monotonic() - t0
-    # 线性外推（含固定开销，偏保守）；超预算 1.5×（给固定开销外推留余量）才拦，免误杀高固定开销/低单条成本者
+    # 扣掉固定开销(base)估【每条】成本，再外推到 eval 量（避免把建索引等一次性开销当每条、误杀）
     if res.ok and gen_n > 0 and eval_n > gen_n:
-        est = elapsed / gen_n * eval_n
-        if est > 1.5 * _EVAL_GEN_BUDGET:
+        per_record = max(0.0, (elapsed - base)) / gen_n
+        est = base + per_record * eval_n
+        if est > budget:
             res.ok = False
             res.issues.append(
-                f"按 gen 量({gen_n}条 {elapsed:.0f}s)外推，eval 量({eval_n}条)约需 {est:.0f}s ＞ 预算 {_EVAL_GEN_BUDGET}s"
-                "——放大后会超时；请提速（流式取前 N、限调用次数、一次性重活缓存）")
+                f"按 gen 量({gen_n}条 {elapsed:.0f}s，扣固定{base}s估每条{per_record:.0f}s)外推，"
+                f"eval 量({eval_n}条)约需 {est:.0f}s ＞ 预算 {budget}s——放大会超时；"
+                "请【并发调 VLM】(autobots.toolkit.parallel_map) / 限每条调用次数")
     return res
 
 

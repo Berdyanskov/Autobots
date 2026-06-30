@@ -18,7 +18,7 @@ from ..agents.implementation_agent import (
 )
 from ..core.schemas import DesignOutput
 from ..evaluators.batch_evaluator import evaluate_batch
-from ..gating.quality_gate import _load_eval_cfg, aggregate_and_judge
+from ..gating.quality_gate import _load_eval_cfg, aggregate_and_judge, eval_gen_budget
 from ..runtime.sandbox import ensure_env, read_requirements
 
 
@@ -140,7 +140,8 @@ def run_p3_qc(design: DesignOutput, generated_dir, *, read_roots, target_root, i
     try:
         records = generate_batch(design, generated_dir, read_roots=read_roots,
                                  target_root=target_root, n=batch_size,
-                                 out_path=iter_dir / "dataset_batch.jsonl")
+                                 out_path=iter_dir / "dataset_batch.jsonl",
+                                 timeout=eval_gen_budget(cfg))  # 预算随 batch 缩放
     except Exception as e:  # noqa: BLE001
         from ..core.schemas import BatchVerdict
         log(f"P3.1 生成失败：{str(e)[:200]}")

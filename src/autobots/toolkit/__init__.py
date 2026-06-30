@@ -13,9 +13,31 @@ refine0630 §6.2 + 统一原则：最大化"有接地的杠杆"，最小化"从�
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
+
+_CACHE_DIR = Path(os.environ.get("AUTOBOTS_CACHE_DIR", "/tmp/autobots_cache"))
+
+
+def parallel_map(fn, items, workers: int = 8):
+    """并发对 items 跑 fn（线程池，适合 VLM/网络等【IO 密集】；保持输入顺序）。
+    把 N 次 VLM 调用的墙钟从 N×延迟 降到 ~N×延迟/workers——大 batch 的关键提速。
+    某项抛异常 → 该位置结果为 None（不崩整批；调用方可 `[r for r in res if r is not None]` 过滤）。"""
+    from concurrent.futures import ThreadPoolExecutor
+    items = list(items)
+    if not items:
+        return []
+
+    def _safe(x):
+        try:
+            return fn(x)
+        except Exception:  # noqa: BLE001
+            return None
+
+    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as ex:
+        return list(ex.map(_safe, items))
 
 
 def _to_native(o):
@@ -91,19 +113,41 @@ def denormalize_bbox(bbox, width, height):
     return [round(x1), round(y1), round(x2), round(y2)]
 
 
-def build_file_index(directory, exts=None):
-    """一次性建 {完整文件名: 绝对路径} 索引（os.scandir，快；只建一次别每条重建）。
-    exts 如 ('.png','.jpg') 过滤。键用【完整文件名】，与 resolve_in_index 查找端一致——
-    避免"建索引用 stem、查找用全名"导致【图存在却 not found】。"""
+def _index_cache_path(directory, ex) -> Path:
+    key = hashlib.sha256((os.path.abspath(str(directory)) + "|" + str(ex)).encode()).hexdigest()[:16]
+    return _CACHE_DIR / f"fileindex_{key}.json"
+
+
+def build_file_index(directory, exts=None, cache: bool = True):
+    """一次性建 {完整文件名: 绝对路径} 索引（os.scandir）。键用【完整文件名】，与 resolve_in_index 查找端一致——
+    避免"建索引用 stem、查找用全名"导致【图存在却 not found】。
+    cache=True：把索引缓存到盘（按目录+exts，目录 mtime 不变则复用），跨迭代/跨 run 省掉海量 scandir（D5）。"""
+    ex = tuple(e.lower() for e in exts) if exts else None
+    # 盘缓存命中（目录 mtime 一致）→ 直接返回，省 scandir
+    if cache:
+        cp = _index_cache_path(directory, ex)
+        try:
+            if cp.exists():
+                blob = json.loads(cp.read_text(encoding="utf-8"))
+                if blob.get("mtime") == os.stat(directory).st_mtime:
+                    return blob["index"]
+        except (OSError, json.JSONDecodeError, KeyError):
+            pass
     index: dict[str, str] = {}
     try:
-        ex = tuple(e.lower() for e in exts) if exts else None
         with os.scandir(directory) as it:
             for e in it:
                 if e.is_file() and (ex is None or e.name.lower().endswith(ex)):
                     index[e.name] = os.path.abspath(e.path)
     except (FileNotFoundError, NotADirectoryError):
-        pass
+        return index
+    if cache:
+        try:
+            _CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            _index_cache_path(directory, ex).write_text(
+                json.dumps({"mtime": os.stat(directory).st_mtime, "index": index}), encoding="utf-8")
+        except OSError:
+            pass
     return index
 
 
@@ -171,7 +215,9 @@ def write_jsonl(records, path) -> int:
 TOOLKIT_API = (
     "【可用原语 autobots.toolkit（经测试，优先调用、别从零重造易错逻辑）】：\n"
     "  from autobots.toolkit import stream_records, image_size, denormalize_bbox, \\\n"
-    "      build_file_index, resolve_in_index, SkipLog, write_jsonl\n"
+    "      build_file_index, resolve_in_index, SkipLog, write_jsonl, parallel_map\n"
+    "  parallel_map(fn, items, workers=8) → 【并发】跑 fn（保序，IO密集如 VLM 必用）：N 次调用墙钟 ~N×延迟/workers，"
+    "大 batch 全靠它提速（VLM 慢，串行 N 条会超时）\n"
     "  stream_records(path, limit=N) → 流式取前 N 条即停（jsonl/json数组通吃，自动 Decimal→float）\n"
     "  image_size(path)->(w,h)真实尺寸；denormalize_bbox(bbox,w,h)->像素框（用真实尺寸、非占位）\n"
     "  build_file_index(dir, exts=('.png',)) + resolve_in_index(name, index) → 文件名↔绝对路径（键一致，避免找不到）\n"

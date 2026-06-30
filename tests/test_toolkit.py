@@ -84,6 +84,42 @@ def test_write_jsonl_decimal_safe():
     assert rec["bbox"] == [0.5, 0.25]
 
 
+def test_parallel_map_concurrent_ordered_safe():
+    import time
+    from autobots.toolkit import parallel_map
+
+    def f(x):
+        if x == 2:
+            raise ValueError("boom")
+        time.sleep(0.15)
+        return x * 10
+
+    t = time.time()
+    r = parallel_map(f, [1, 2, 3, 4], workers=4)
+    assert r == [10, None, 30, 40]            # 保序、异常→None
+    assert time.time() - t < 0.5              # 并发（非 4×0.15=0.6s 串行）
+    assert parallel_map(f, []) == []
+
+
+def test_build_file_index_cache_hit():
+    from autobots.toolkit import build_file_index
+    d = Path(tempfile.mkdtemp())
+    (d / "a.png").write_text("x")
+    (d / "b.png").write_text("x")
+    i1 = build_file_index(d, exts=(".png",))              # 建 + 写缓存
+    assert set(i1) == {"a.png", "b.png"}
+    assert build_file_index(d, exts=(".png",)) == i1      # 目录不变 → 命中缓存、一致
+    assert build_file_index(d, exts=(".png",), cache=False) == i1  # cache=False 绕过缓存仍正确
+
+
+def test_eval_gen_budget_scales_with_batch():
+    from autobots.gating.quality_gate import eval_gen_budget
+    assert eval_gen_budget({"eval_batch_size": 50, "gen_time_base_sec": 300,
+                            "gen_time_per_record_sec": 40}) == 2300
+    assert eval_gen_budget({"eval_batch_size": 6, "gen_time_base_sec": 300,
+                            "gen_time_per_record_sec": 40}) == 540
+
+
 def _run_all():
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

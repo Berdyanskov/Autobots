@@ -168,6 +168,16 @@ def _load_eval_cfg(config_path=None) -> dict:
     return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("eval", {}) or {}
 
 
+def eval_gen_budget(cfg: dict | None = None) -> int:
+    """eval 量级生成的墙钟预算 = base + 每条预算 × eval_batch_size（随 batch 缩放，refine0630）。
+    被 P3.1 generate_batch 的 timeout 与验收闸外推的预算共用。"""
+    cfg = cfg if cfg is not None else _load_eval_cfg()
+    eval_n = int(cfg.get("eval_batch_size", cfg.get("batch_size", 24)))
+    base = int(cfg.get("gen_time_base_sec", 300))
+    per = int(cfg.get("gen_time_per_record_sec", 40))
+    return base + per * eval_n
+
+
 def aggregate_and_judge(reviews, stats, *, config_path=None):
     """C：合并 A（逐条接地评审）与 B（批级统计），按 eval.yaml 策略塌缩成 BatchVerdict。
     硬信号优先：任一硬信号不达标 → passed=False（无论软信号多好）。"""
