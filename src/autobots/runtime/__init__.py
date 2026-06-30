@@ -14,6 +14,8 @@ import base64
 import mimetypes
 from functools import lru_cache
 
+from ..toolkit import TOOLKIT_API as _TOOLKIT_API  # toolkit 无重依赖顶层 import，无循环
+
 # 运行时能力【单一声明】——design 与 implementation 的 prompt 都引用它，保证设计自由度与
 # 实现约束一次对齐（refine0628 H3）。生成器代码就跑在这套能力上。
 RUNTIME_CAPABILITIES = (
@@ -25,7 +27,8 @@ RUNTIME_CAPABILITIES = (
     "【依赖】需要第三方库就写进 generated/requirements.txt（每行一个，可带版本），框架在 conda 沙箱装好；"
     "仅允许 allow-list 内的库（见 configs/sandbox.yaml，含 pillow/opencv-python-headless/numpy/datasets/ijson 等常用项）。\n"
     "【大输入】输入可能很大（GB 级文件 / 海量目录）：流式/惰性处理、取所需即停，别全量读进内存。\n"
-    "【调模型生成内容】给模型的 prompt 要让它【只输出所需的成品内容：简洁、不复述任务、不输出思考过程】。"
+    "【调模型生成内容】给模型的 prompt 要让它【只输出所需的成品内容：简洁、不复述任务、不输出思考过程】。\n"
+    + _TOOLKIT_API   # 注入 autobots.toolkit 薄 API 清单（优先调验证过的原语，别每轮从零重推）
 )
 
 

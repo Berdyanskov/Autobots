@@ -188,7 +188,10 @@ def smoke_run_generator(design: DesignOutput, generated_dir: str | Path, entrypo
                 issues.append("输出含非法 JSON 行")
                 break
     if not records:
-        issues.append("试跑产出 0 条（代码跑通但没生成数据，疑似字段/输入不匹配）")
+        # 透出生成器 stderr/stdout 尾部（含 SkipLog 的"跳了多少/为什么"），让修复 agent 能自诊断
+        # "0 条"的根因，而非只看到一个秃信号（refine0630 §6.3/§9）
+        issues.append("试跑产出 0 条（代码跑通但没生成数据）。生成器输出尾部（看跳过原因/报错）：…"
+                      + (tail or "(无输出)"))
     schema = design.target_schema.json_schema or {}
     if records and schema:
         try:
