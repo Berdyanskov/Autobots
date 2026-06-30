@@ -88,6 +88,29 @@ def _update_best(state: GraphState, iteration: int, verdict: dict) -> dict:
     return best
 
 
+def _history_entry(state: GraphState, iteration: int, vd: dict) -> dict:
+    """迭代台账一条：{这轮改了什么 / 判定 / 接地率 / 为何失败}（refine0630 §5：喂给 repair 别重复试）。"""
+    return {
+        "iteration": iteration,
+        "change": (state.get("last_repair_change") or "P2 初版")[:120],
+        "passed": bool(vd.get("passed")),
+        "grounding": round(float(vd.get("grounding_pass_rate", 0.0)), 3),
+        "fails": [str(h)[:70] for h in vd.get("hard_failures", [])][:3],
+    }
+
+
+def ledger_text(history: list) -> str:
+    """把迭代台账渲染成给 repair 的紧凑文本（让它看清"试过什么、结果如何"，别重复死路）。"""
+    if not history:
+        return ""
+    lines = ["【已试过的迭代台账（别重复试过且失败的改法）】"]
+    for h in history:
+        st = "PASS" if h.get("passed") else f"FAIL(接地{h.get('grounding', 0):.0%})"
+        lines.append(f"- iter{h.get('iteration')}：改了「{h.get('change', '?')}」→ {st}"
+                     + (f"；卡点 {h.get('fails')}" if h.get("fails") else ""))
+    return "\n".join(lines)
+
+
 # 验收闸墙钟上限：比 P3.1 批量(900s)早拦住"规模上才超时"的生成器，省一整轮 QC
 _ACCEPTANCE_TIMEOUT = 600
 
@@ -281,9 +304,9 @@ def p3_qc_node(state: GraphState) -> dict[str, Any]:
                                hard_failures=["生成器未通过验收闸，跳过质检直接判 FAIL：" + "; ".join(p2g.get("issues", []))[:200]])
         (iter_dir / "batch_review_summary.md").write_text(verdict.to_markdown(), encoding="utf-8")
         logger.info("P3 [QC iter=%d 跳过：验收闸未过] %s", iteration, p2g.get("issues"))
-        history = list(state.get("p3_history", []))
-        history.append({"iteration": iteration, "passed": False, "grounding_pass_rate": 0.0})
         vd = verdict.model_dump()
+        history = list(state.get("p3_history", []))
+        history.append(_history_entry(state, iteration, vd))
         return {"p3_verdict": vd, "p3_history": history,
                 "p3_best": _update_best(state, iteration, vd)}
 
@@ -296,10 +319,9 @@ def p3_qc_node(state: GraphState) -> dict[str, Any]:
     logger.info("P3 [QC iter=%d %s] | 接地通过率 %.0f%%", iteration,
                 "PASS" if verdict.passed else "FAIL", verdict.grounding_pass_rate * 100)
 
-    history = list(state.get("p3_history", []))
-    history.append({"iteration": iteration, "passed": verdict.passed,
-                    "grounding_pass_rate": round(verdict.grounding_pass_rate, 3)})
     vd = verdict.model_dump()
+    history = list(state.get("p3_history", []))
+    history.append(_history_entry(state, iteration, vd))
     best = _update_best(state, iteration, vd)
     if best.get("iteration") == iteration:
         logger.info("P3 [iter=%d 刷新最佳] score=%.3f", iteration, best.get("score", 0))
@@ -345,8 +367,10 @@ def p3_repair_node(state: GraphState) -> dict[str, Any]:
         shutil.rmtree(new_gen)
     shutil.copytree(src_dir / "generated", new_gen, ignore=shutil.ignore_patterns("__pycache__"))
 
-    report = build_failure_report(src_dir, best.get("verdict") or state.get("p3_verdict") or {})
-    logger.info("P3.3 [修复 iter %d→%d，从最佳 iter %d 出发] 据报错修复生成器…",
+    # 失败报告 = 迭代台账（试过什么/为何失败，别重复死路）+ 最佳那轮的具体报错
+    report = (ledger_text(state.get("p3_history", [])) + "\n\n"
+              + build_failure_report(src_dir, best.get("verdict") or state.get("p3_verdict") or {}))
+    logger.info("P3.3 [修复 iter %d→%d，从最佳 iter %d 出发] 据报错+台账修复生成器…",
                 cur_iter, new_iter, src_iter)
     impl = run_repair(design, project_root, generated_dir=new_gen, failure_report=report,
                       extra_read_roots=state.get("extra_read_roots"),
@@ -363,12 +387,26 @@ def p3_repair_node(state: GraphState) -> dict[str, Any]:
         json.dumps(smoke.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
     logger.info("P3.3 [修复后试跑闸] %s", smoke.summary())
 
-    return {"iteration": new_iter, "implementation": impl, "p2_gate": smoke.to_dict()}
+    # 记下这轮"改了什么"，供下一轮 QC 写进台账（让 repair 看清历史尝试）
+    change = (impl.notes or "未说明改动").strip().replace("\n", " ")[:120]
+    return {"iteration": new_iter, "implementation": impl, "p2_gate": smoke.to_dict(),
+            "last_repair_change": change}
 
 
 def iterguard_edge(state: GraphState) -> str:
-    """IterGuard 条件边：未到最大迭代 → 继续(continue) 回 P3 再质检；到顶 → 强制退出(stop)转人工。"""
-    if state.get("iteration", 0) < state.get("max_iterations", 3):
-        return "continue"
-    logger.info("IterGuard [到达最大迭代 %d，强制退出转人工]", state.get("max_iterations", 3))
-    return "stop"
+    """IterGuard 条件边：到最大迭代 → stop；或【连续 K 轮无提升】→ 早停（别在 best 附近原地震荡、
+    白烧钱，refine0630 §5/§9-P3）；否则 continue 回 P3 再质检。"""
+    it = state.get("iteration", 0)
+    if it >= state.get("max_iterations", 3):
+        logger.info("IterGuard [到达最大迭代 %d，强制退出转人工]", state.get("max_iterations", 3))
+        return "stop"
+    # 无提升早停：最近已质检到的迭代号 - 最佳迭代号 ≥ K → 停
+    hist = state.get("p3_history") or []
+    best_it = (state.get("p3_best") or {}).get("iteration")
+    k = state.get("early_stop_rounds", 2)
+    if hist and best_it is not None:
+        last_qcd = max(h.get("iteration", 0) for h in hist)
+        if last_qcd - best_it >= k:
+            logger.info("IterGuard [连续 %d 轮无提升(best=iter%d)，早停转人工]", last_qcd - best_it, best_it)
+            return "stop"
+    return "continue"

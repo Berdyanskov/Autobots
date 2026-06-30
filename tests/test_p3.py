@@ -109,6 +109,30 @@ def test_p3_graph_compiles():
     assert build_p0_p1_p2_p3_graph() is not None
 
 
+def test_iterguard_early_stop_on_no_improvement():
+    from autobots.graph.nodes import iterguard_edge
+    base = {"max_iterations": 8}
+    # best=iter1，已质检到 iter3（连续2轮没超过 best）→ 早停
+    s1 = {**base, "iteration": 3, "p3_history": [{"iteration": i} for i in range(4)], "p3_best": {"iteration": 1}}
+    assert iterguard_edge(s1) == "stop"
+    # best 就是最新质检轮 → 继续
+    s2 = {**base, "iteration": 2, "p3_history": [{"iteration": i} for i in range(3)], "p3_best": {"iteration": 2}}
+    assert iterguard_edge(s2) == "continue"
+    # 到最大迭代 → 停
+    assert iterguard_edge({"iteration": 8, "max_iterations": 8}) == "stop"
+
+
+def test_ledger_records_change_and_fails():
+    from autobots.graph.nodes import _history_entry, ledger_text
+    e = _history_entry({"last_repair_change": "改用 SkipLog 诊断跳过"}, 1,
+                       {"passed": False, "grounding_pass_rate": 0.55, "hard_failures": ["distinct-2 0.18 < 0.3"]})
+    assert e["change"] == "改用 SkipLog 诊断跳过" and e["grounding"] == 0.55 and e["fails"]
+    txt = ledger_text([e])
+    assert "iter1" in txt and "SkipLog" in txt and "distinct" in txt
+    # iter0 无 last_repair_change → "P2 初版"
+    assert _history_entry({}, 0, {"passed": False})["change"] == "P2 初版"
+
+
 def test_p1_gate_edge_halts_on_hard_issue():
     from autobots.graph.nodes import p1_gate_edge
     assert p1_gate_edge({"p1_gate": {"ok": False, "issues": ["target==raw"]}}) == "halt"

@@ -43,8 +43,10 @@ class GraphState(TypedDict, total=False):
     # ---- P3: 小规模生成 + 接地质检 + 修复循环（v2）----
     p3_verdict: dict                         # BatchVerdict（接地通过率/批级统计/硬软信号/布尔判定）
     max_iterations: int                      # IterGuard 上限（修复循环最多迭代几轮；默认 3）
-    p3_history: list                         # 每轮 {iteration, passed, grounding_pass_rate} 简史
+    early_stop_rounds: int                   # 连续几轮无提升就早停（默认 2，refine0630 §5）
+    p3_history: list                         # 迭代台账：每轮 {iteration, change, passed, grounding, fails}
     p3_best: dict                            # 迄今最佳迭代 {iteration, score, verdict}；修复从它出发、避免 regression 丢结果
+    last_repair_change: str                  # 上一轮修复"改了什么"（impl.notes 摘要）→ 写进下轮台账
 
     # ---- 预留 P4 ----
     # batches / signals / scaleup ...
