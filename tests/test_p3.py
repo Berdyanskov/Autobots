@@ -121,15 +121,20 @@ def test_p3_loop_graph_and_edges():
 
 def test_keep_best_scoring_and_update():
     from autobots.graph.nodes import _update_best, _verdict_score
-    passed = {"passed": True, "grounding_pass_rate": 0.83, "hard_failures": []}
-    near = {"passed": False, "grounding_pass_rate": 0.83, "hard_failures": ["重复度超标"]}
-    broken = {"passed": False, "grounding_pass_rate": 0.0, "hard_failures": ["试跑超时"]}
-    assert _verdict_score(passed) > _verdict_score(near) > _verdict_score(broken)
-    # near(iter0) 应被保留为 best；broken(iter1) 不该取代它
+    passed = {"passed": True, "grounding_pass_rate": 0.83, "hard_failures": [], "stats": {"total": 50}}
+    near = {"passed": False, "grounding_pass_rate": 0.83, "hard_failures": ["重复度超标"], "stats": {"total": 50}}
+    timeout = {"passed": False, "grounding_pass_rate": 0.0, "hard_failures": ["试跑超时"], "stats": None}
+    assert _verdict_score(passed) > _verdict_score(near) > _verdict_score(timeout)
+    # 【核心修复】真实 60% 批次必须 > 啥也没产的超时空批（哪怕后者硬失败更少）
+    real60 = {"passed": False, "grounding_pass_rate": 0.6,
+              "hard_failures": ["接地", "distinct", "重复度"], "stats": {"total": 50}}
+    skip = {"passed": False, "grounding_pass_rate": 0.0, "hard_failures": ["未过验收闸"], "stats": None}
+    assert _verdict_score(real60) > _verdict_score(skip)
+    # near(iter0) 保留为 best；timeout(iter1) 不该取代它
     b0 = _update_best({}, 0, near)
     assert b0["iteration"] == 0
-    b1 = _update_best({"p3_best": b0}, 1, broken)
-    assert b1["iteration"] == 0  # 坏结果不顶替最佳
+    b1 = _update_best({"p3_best": b0}, 1, timeout)
+    assert b1["iteration"] == 0  # 空批不顶替真实最佳
     b2 = _update_best({"p3_best": b1}, 2, passed)
     assert b2["iteration"] == 2  # 通过的才顶替
 

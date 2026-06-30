@@ -67,10 +67,16 @@ def _autodetect_sample(project_root) -> str:
 
 
 def _verdict_score(v: dict) -> float:
-    """给一轮 BatchVerdict 打"接近通过"的分，用于择优保留：通过最高；否则按硬信号越少、接地率越高越好。"""
+    """给一轮 BatchVerdict 打"接近通过"的分，用于择优保留。
+    通过最高；【没产出真实数据】(超时/跳过/空批)永远最差——绝不能让啥也没产的迭代当 best；
+    有真实数据时【接地率主导】，硬失败数只做轻微 tie-break。"""
     if v.get("passed"):
         return 100.0 + float(v.get("grounding_pass_rate", 0.0))
-    return -len(v.get("hard_failures", [])) + float(v.get("grounding_pass_rate", 0.0))
+    stats = v.get("stats")
+    total = stats.get("total", 0) if isinstance(stats, dict) else 0
+    if not total:
+        return -100.0  # 超时/跳过/空批 → 最差，绝不当 best
+    return float(v.get("grounding_pass_rate", 0.0)) - 0.05 * len(v.get("hard_failures", []))
 
 
 def _update_best(state: GraphState, iteration: int, verdict: dict) -> dict:
