@@ -18,6 +18,7 @@ from autobots.toolkit import (  # noqa: E402
     SkipLog,
     build_file_index,
     denormalize_bbox,
+    parse_vlm_json,
     resolve_in_index,
     stream_records,
     write_jsonl,
@@ -118,6 +119,21 @@ def test_eval_gen_budget_scales_with_batch():
                             "gen_time_per_record_sec": 40}) == 2300
     assert eval_gen_budget({"eval_batch_size": 6, "gen_time_base_sec": 300,
                             "gen_time_per_record_sec": 40}) == 540
+
+
+def test_parse_vlm_json():
+    # 裸 JSON
+    assert parse_vlm_json('{"grounded": true, "score": 0.9}') == {"grounded": True, "score": 0.9}
+    # markdown 围栏
+    assert parse_vlm_json('```json\n{"grounded": false}\n```') == {"grounded": False}
+    # 前后裹散文/编号推理 → 括号配平抽出第一个对象
+    assert parse_vlm_json('分析：这个不错。\n结论 {"grounded": true} 就这样') == {"grounded": True}
+    # 字符串内含花括号不干扰配平
+    assert parse_vlm_json('{"reason": "看到 {按钮}", "ok": 1}') == {"reason": "看到 {按钮}", "ok": 1}
+    # 纯散文 / 空 / 非串 → None（让调用方 skip/弃权，别默认瞎判）
+    assert parse_vlm_json("Yes, it is grounded.") is None
+    assert parse_vlm_json("") is None
+    assert parse_vlm_json(None) is None
 
 
 def _run_all():

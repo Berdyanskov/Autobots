@@ -80,6 +80,13 @@ def _verdict_score(v: dict) -> float:
     return float(v.get("grounding_pass_rate", 0.0)) - 0.05 * len(v.get("hard_failures", []))
 
 
+def _produced(vd: dict) -> bool:
+    """这轮是否【真产出了数据】。stats 为空（验收闸没过/生成挂/空批）= 没产出 = bootstrap 失败，
+    与"产出了但质量差"是两码事——用来把"救活"和"提质"分开计数（refine0701）。"""
+    stats = vd.get("stats")
+    return bool(isinstance(stats, dict) and stats.get("total", 0))
+
+
 def _update_best(state: GraphState, iteration: int, verdict: dict) -> dict:
     """返回更新后的 p3_best（当前轮更优则取代）。"""
     best = dict(state.get("p3_best") or {})
@@ -95,6 +102,7 @@ def _history_entry(state: GraphState, iteration: int, vd: dict) -> dict:
         "iteration": iteration,
         "change": (state.get("last_repair_change") or "P2 初版")[:120],
         "passed": bool(vd.get("passed")),
+        "produced": _produced(vd),
         "grounding": round(float(vd.get("grounding_pass_rate", 0.0)), 3),
         "fails": [str(h)[:70] for h in vd.get("hard_failures", [])][:3],
     }
@@ -396,19 +404,34 @@ def p3_repair_node(state: GraphState) -> dict[str, Any]:
 
 
 def iterguard_edge(state: GraphState) -> str:
-    """IterGuard 条件边：到最大迭代 → stop；或【连续 K 轮无提升】→ 早停（别在 best 附近原地震荡、
-    白烧钱，refine0630 §5/§9-P3）；否则 continue 回 P3 再质检。"""
+    """IterGuard 条件边。把两种失败分开算，别让"救活"被"提质"的早停掐死（refine0701）：
+      · bootstrap 失败（验收闸没过 / 生成器没产出）→ 不是质量差，不喂质量早停；
+        末尾【连续 K_boot 轮救不活】才停（默认 3）。生成器一旦跑通，streak 归零、进质量阶段。
+      · 质量迭代（真产出但没过阈值）→ 只在【已产出的迭代间】算无提升；连续 K 轮无提升才早停
+        （别在 best 附近原地震荡白烧，refine0630 §5/§9-P3）。
+    到最大迭代一律 stop。否则 continue 回 P3 再质检。"""
     it = state.get("iteration", 0)
     if it >= state.get("max_iterations", 3):
         logger.info("IterGuard [到达最大迭代 %d，强制退出转人工]", state.get("max_iterations", 3))
         return "stop"
-    # 无提升早停：最近已质检到的迭代号 - 最佳迭代号 ≥ K → 停
     hist = state.get("p3_history") or []
+    # 救活预算：末尾连续几轮没产出（生成器还没跑通）——独立计数，别被质量早停提前判死
+    tail_boot = 0
+    for h in reversed(hist):
+        if h.get("produced"):
+            break
+        tail_boot += 1
+    boot_k = state.get("bootstrap_max_rounds", 3)
+    if tail_boot >= boot_k:
+        logger.info("IterGuard [连续 %d 轮生成器跑不通/没产出，救不活，转人工]", tail_boot)
+        return "stop"
+    # 质量无提升早停：只在【已产出】的迭代间算（bootstrap 失败不参与）；best 还没产出则不触发（仍在救活）
+    produced = [h for h in hist if h.get("produced")]
     best_it = (state.get("p3_best") or {}).get("iteration")
     k = state.get("early_stop_rounds", 2)
-    if hist and best_it is not None:
-        last_qcd = max(h.get("iteration", 0) for h in hist)
-        if last_qcd - best_it >= k:
-            logger.info("IterGuard [连续 %d 轮无提升(best=iter%d)，早停转人工]", last_qcd - best_it, best_it)
+    if produced and best_it is not None and any(h.get("iteration") == best_it for h in produced):
+        last_produced = max(h.get("iteration", 0) for h in produced)
+        if last_produced - best_it >= k:
+            logger.info("IterGuard [质量连续 %d 轮无提升(best=iter%d)，早停转人工]", last_produced - best_it, best_it)
             return "stop"
     return "continue"

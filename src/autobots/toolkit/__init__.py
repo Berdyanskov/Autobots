@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 _CACHE_DIR = Path(os.environ.get("AUTOBOTS_CACHE_DIR", "/tmp/autobots_cache"))
@@ -210,12 +211,63 @@ def write_jsonl(records, path) -> int:
     return n
 
 
+def _first_balanced_object(s: str) -> str:
+    """抽出第一个括号配平的 {...} 子串（忽略字符串内/转义的花括号）；找不到返回空串。"""
+    start = s.find("{")
+    if start < 0:
+        return ""
+    depth = 0
+    in_str = esc = False
+    for i in range(start, len(s)):
+        c = s[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return s[start:i + 1]
+    return ""
+
+
+def parse_vlm_json(raw):
+    """从 VLM/LLM 文本里稳健抽出一个 JSON 对象（dict）。
+
+    VLM 常在 JSON 外裹 ```json``` 围栏、或前后加散文/编号推理，直接 json.loads 会崩。
+    策略：① 去 markdown 围栏后整体试 loads；② 失败则用括号配平抽出第一个平衡的 {...} 再 loads。
+    全失败返回 None——调用方据此 skip/重试/弃权（别默认瞎判 False，refine0701）。"""
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z]*\n?", "", s)
+        s = re.sub(r"\n?```$", "", s).strip()
+    for cand in (s, _first_balanced_object(s)):
+        if not cand:
+            continue
+        try:
+            obj = json.loads(cand)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return None
+
+
 # 给 impl agent 的【薄 API 清单】——注入 prompt，让它知道有这些经测试的原语、写出调用它们的代码。
 # 这是【能力声明】（通用），不是"该画框/该过滤"之类的任务配方。
 TOOLKIT_API = (
     "【可用原语 autobots.toolkit（经测试，优先调用、别从零重造易错逻辑）】：\n"
     "  from autobots.toolkit import stream_records, image_size, denormalize_bbox, \\\n"
-    "      build_file_index, resolve_in_index, SkipLog, write_jsonl, parallel_map\n"
+    "      build_file_index, resolve_in_index, SkipLog, write_jsonl, parallel_map, parse_vlm_json\n"
     "  parallel_map(fn, items, workers=8) → 【并发】跑 fn（保序，IO密集如 VLM 必用）：N 次调用墙钟 ~N×延迟/workers，"
     "大 batch 全靠它提速（VLM 慢，串行 N 条会超时）\n"
     "  stream_records(path, limit=N) → 流式取前 N 条即停（jsonl/json数组通吃，自动 Decimal→float）\n"
@@ -223,4 +275,6 @@ TOOLKIT_API = (
     "  build_file_index(dir, exts=('.png',)) + resolve_in_index(name, index) → 文件名↔绝对路径（键一致，避免找不到）\n"
     "  SkipLog(): .guard(fn,*a) 包裹逐样本处理 / .skip('原因') / 末尾 print(.summary(), file=sys.stderr) → 别静默产0条\n"
     "  write_jsonl(records, path) → 写出（Decimal 安全）\n"
+    "  parse_vlm_json(raw)->dict|None → 从 VLM/LLM 文本稳健抽 JSON（去```围栏/括号配平抽{...}）；"
+    "失败返 None 则 skip/重试/弃权，别默认瞎判——别再自己写 markdown 剥离正则\n"
 )

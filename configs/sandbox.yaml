@@ -7,7 +7,9 @@ sandbox:
   python: "3.12"
   # 固定基座：保证 generated 代码能 `from autobots.runtime import ...` 调模型（不含 langgraph 编排依赖）
   # socksio 必装：本环境走 SOCKS 代理，缺它 httpx 连不上模型 API（VLM 调用全失败）
-  runtime_base: [python-dotenv, pyyaml, langchain-openai, socksio]
+  # pillow 必装：toolkit.image_size 依赖它；既作为通用原语提供就得可靠可用，别让 agent 漏声明就崩
+  #   （refine0701：run5 生成器用了 image_size 没声明 pillow → No module named 'PIL' → 全批 0 条）
+  runtime_base: [python-dotenv, pyyaml, langchain-openai, socksio, pillow]
 
   # ---- 环境复用（内容寻址，避免反复测试重建）----
   shared_env: null                 # 置为某名（如 autobots-sandbox）则所有 run 共用、只增量补包；
