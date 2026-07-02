@@ -49,5 +49,9 @@ class GraphState(TypedDict, total=False):
     p3_best: dict                            # 迄今最佳迭代 {iteration, score, verdict}；修复从它出发、避免 regression 丢结果
     last_repair_change: str                  # 上一轮修复"改了什么"（impl.notes 摘要）→ 写进下轮台账
 
+    # ---- 人工审核环（refine0702 §1：interrupt+checkpointer）----
+    human_decision: str                      # 人工决定：approve（通过）/ revise（→P3.3微调）/ redesign（→P1重设计）
+    direction_patch: str                     # 人工否决时给的【自由文本方向】——当新约束喂修复/重设计 brief
+
     # ---- 预留 P4 ----
     # batches / signals / scaleup ...

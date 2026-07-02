@@ -31,6 +31,8 @@ from ..gating.quality_gate import (
 from ..pipelines.p3_qc import build_failure_report, run_p3_qc
 from .state import GraphState
 
+from langgraph.types import interrupt
+
 logger = logging.getLogger(__name__)
 
 
@@ -221,6 +223,7 @@ def p1_design_node(state: GraphState) -> dict[str, Any]:
         runs_root=runs_root,
         output_dir=iter_dir,
         target_schema_anchor=anchor,
+        direction_patch=(state.get("direction_patch") or ""),  # 人工 redesign 打回的方向（refine0702 §1.4）
     )
 
     # 显式 pin：P0 对"精确挑出标注文件"非确定性，允许用户覆盖 input_source（最稳）
@@ -351,9 +354,86 @@ def p1_gate_edge(state: GraphState) -> str:
 
 
 def p3_check_edge(state: GraphState) -> str:
-    """P3_Check 条件边：质检通过 → 收尾(pass)；否则 → 修复(repair)。"""
+    """P3_Check 条件边：质检通过 → 转人工审核(pass)；否则 → 修复(repair)。
+    注：自动质检 PASS 不再直接 END——refine0702 §1：还要过人工闸（通过才定版/放量）。"""
     v = state.get("p3_verdict") or {}
     return "pass" if v.get("passed") else "repair"
+
+
+def _human_review_md(state: GraphState, run_id: str) -> str:
+    """汇人工审核所需全部料（refine0702 §1.2：样本 + QC判定 + assumptions + 轨迹 + 护栏flag）。"""
+    best = state.get("p3_best") or {}
+    vd = best.get("verdict") or state.get("p3_verdict") or {}
+    stats = vd.get("stats") or {}
+    best_it = best.get("iteration", state.get("iteration", 0))
+    L = [f"# 人工审核请求 — run `{run_id}`", "",
+         f"**最佳迭代** iter {best_it}（score {best.get('score')}）", "",
+         "## 一、QC 自动判定",
+         f"- 判定：**{'PASS' if vd.get('passed') else 'FAIL'}**",
+         f"- 接地通过率：**{vd.get('grounding_pass_rate', 0):.1%}**（弃权率 {vd.get('abstain_rate', 0):.0%}）"]
+    if stats:
+        L.append(f"- schema {stats.get('schema_valid_rate', 0):.0%} | distinct-2 {stats.get('distinct_2', 0):.2f} "
+                 f"| 单条重复度 {stats.get('repetition_rate', 0):.2f} | 去重率 {stats.get('dedup_rate', 0):.0%} "
+                 f"| 样本数 {stats.get('total', 0)}")
+    for w in vd.get("soft_warnings", []):
+        L.append(f"- {w}" if str(w).startswith("⚠️") else f"- ⚠️ {w}")
+    # 低置信 assumptions（refine0702 §1.2：人工正是要复核它们）
+    pu = state.get("understanding")
+    assumptions = getattr(pu, "assumptions", None) if pu is not None else None
+    if assumptions:
+        low = [a for a in assumptions if str(getattr(a, "confidence", "")).lower() == "low"]
+        if low:
+            L += ["", "## 二、低置信假设（请重点复核）"]
+            L += [f"- {getattr(a, 'statement', a)}" for a in low[:8]]
+    # 迭代轨迹
+    L += ["", "## 三、迭代轨迹", ledger_text(state.get("p3_history", [])) or "（无）"]
+    # 最佳批次样本
+    L += ["", "## 四、最佳批次样本（抽看质量/方向）"]
+    bp = _iter_dir(state, run_id, best_it) / "dataset_batch.jsonl"
+    if bp.exists():
+        rows = [ln for ln in bp.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        for ln in rows[:5]:
+            try:
+                r = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            msgs = r.get("messages") or []
+            q = next((m.get("content", "") for m in msgs if m.get("role") == "user"), "")
+            a = next((m.get("content", "") for m in msgs if m.get("role") == "assistant"), "")
+            L.append(f"- Q: {q[:100].strip()}\n  A: {a[:120].strip()}")
+    L += ["", "## 五、请决定（用 CLI 续跑，本进程已暂停）",
+          f"- 通过定版：`--resume {run_id} --decision approve`",
+          f"- 微调回P3.3：`--resume {run_id} --decision revise --patch \"方向，如：描述再具体、别产验证类\"`",
+          f"- 重设计回P1：`--resume {run_id} --decision redesign --patch \"设计级问题，如：任务理解偏了/覆盖缺X类\"`"]
+    return "\n".join(L)
+
+
+def human_review_node(state: GraphState) -> dict[str, Any]:
+    """人工审核闸（refine0702 §1）：QC PASS 后暂停，把料写盘 + interrupt；
+    人工用 --resume 注入决定（approve/revise/redesign + direction_patch），从断点续跑。"""
+    run_id = state.get("run_id") or _new_run_id()
+    review_path = _runs_root(state) / run_id / "human_review.md"
+    review_path.parent.mkdir(parents=True, exist_ok=True)
+    review_path.write_text(_human_review_md(state, run_id), encoding="utf-8")
+    logger.info("P3 [⏸ 待人工审核] 料已写 %s —— 用 `--resume %s --decision approve|revise|redesign [--patch ...]` 续跑",
+                review_path, run_id)
+    decision = interrupt({"review_file": str(review_path), "run_id": run_id})  # 暂停；resume 时返回注入值
+    if not isinstance(decision, dict):
+        decision = {"decision": str(decision)}
+    d = (decision.get("decision") or "approve").strip()
+    patch = (decision.get("patch") or "").strip()
+    logger.info("P3 [人工决定=%s]%s", d, ("｜patch: " + patch[:100]) if patch else "")
+    return {"human_decision": d, "direction_patch": patch}
+
+
+def human_route_edge(state: GraphState) -> str:
+    """人工决定分流（refine0702 §1.4）：approve→END / revise→P3.3修复 / redesign→P1重设计。"""
+    d = (state.get("human_decision") or "approve").strip()
+    if d == "revise":
+        return "revise"
+    if d == "redesign":
+        return "redesign"
+    return "approve"
 
 
 def p3_repair_node(state: GraphState) -> dict[str, Any]:
@@ -379,8 +459,10 @@ def p3_repair_node(state: GraphState) -> dict[str, Any]:
         shutil.rmtree(new_gen)
     shutil.copytree(src_dir / "generated", new_gen, ignore=shutil.ignore_patterns("__pycache__"))
 
-    # 失败报告 = 迭代台账（试过什么/为何失败，别重复死路）+ 最佳那轮的具体报错
-    report = (ledger_text(state.get("p3_history", [])) + "\n\n"
+    # 失败报告 = 【人工方向(若有，最高优先)】+ 迭代台账（试过什么/为何失败）+ 最佳那轮的具体报错
+    patch = (state.get("direction_patch") or "").strip()
+    report = ((f"【人工审核方向·最高优先，务必据此改】\n{patch}\n\n" if patch else "")
+              + ledger_text(state.get("p3_history", [])) + "\n\n"
               + build_failure_report(src_dir, best.get("verdict") or state.get("p3_verdict") or {}))
     logger.info("P3.3 [修复 iter %d→%d，从最佳 iter %d 出发] 据报错+台账修复生成器…",
                 cur_iter, new_iter, src_iter)

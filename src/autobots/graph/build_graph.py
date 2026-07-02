@@ -11,6 +11,9 @@ from __future__ import annotations
 from langgraph.graph import END, START, StateGraph
 
 from .nodes import (
+    _new_run_id,
+    human_review_node,
+    human_route_edge,
     iterguard_edge,
     p0_context_learning_node,
     p1_design_node,
@@ -93,9 +96,12 @@ def build_p0_p1_p2_p3_graph(checkpointer=None):
     return g.compile(checkpointer=checkpointer)
 
 
-def build_p0_p1_p2_p3loop_graph(checkpointer=None):
-    """构建 P0→P1→P2→P3 + 修复闭环（v2）：
-    p3_qc →[P3_Check] pass→END / fail→p3_repair →[IterGuard] continue→p3_qc / stop→END。"""
+def build_p0_p1_p2_p3loop_graph(checkpointer=None, human_review: bool = False):
+    """构建 P0→P1→P2→P3 + 修复闭环（v2）；human_review=True 时再挂人工审核环（v3，refine0702 §1）。
+
+    默认（human_review=False，全自动）：p3_qc pass→END。
+    human_review=True：p3_qc pass→human_review →[人工] approve→END / revise→p3_repair / redesign→p1_design
+    （需 checkpointer 才能 interrupt 暂停+续跑）。"""
     g = StateGraph(GraphState)
     g.add_node("p0_context_learning", p0_context_learning_node)
     g.add_node("p1_design", p1_design_node)
@@ -106,8 +112,14 @@ def build_p0_p1_p2_p3loop_graph(checkpointer=None):
     g.add_edge("p0_context_learning", "p1_design")
     g.add_conditional_edges("p1_design", p1_gate_edge, _P1_BRANCH)
     g.add_edge("p2_implementation", "p3_qc")
-    g.add_conditional_edges("p3_qc", p3_check_edge, {"pass": END, "repair": "p3_repair"})
     g.add_conditional_edges("p3_repair", iterguard_edge, {"continue": "p3_qc", "stop": END})
+    if human_review:
+        g.add_node("human_review", human_review_node)
+        g.add_conditional_edges("p3_qc", p3_check_edge, {"pass": "human_review", "repair": "p3_repair"})
+        g.add_conditional_edges("human_review", human_route_edge,
+                                {"approve": END, "revise": "p3_repair", "redesign": "p1_design"})
+    else:
+        g.add_conditional_edges("p3_qc", p3_check_edge, {"pass": END, "repair": "p3_repair"})
     return g.compile(checkpointer=checkpointer)
 
 
@@ -140,17 +152,50 @@ def run_p0_p1_p2_p3(project_root: str, run_id: str | None = None, runs_dir: str 
                     input_source_override, target_example=target_example))
 
 
+def _make_checkpointer(runs_dir: str, run_id: str):
+    """文件型 SqliteSaver，落 runs/<run_id>/checkpoint.sqlite（跨进程续跑 = 人工审核暂停后恢复的地基）。"""
+    import sqlite3
+    from pathlib import Path
+    from langgraph.checkpoint.sqlite import SqliteSaver
+    d = Path(runs_dir) / run_id
+    d.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(d / "checkpoint.sqlite"), check_same_thread=False)
+    return SqliteSaver(conn)
+
+
+def _is_paused(result: dict) -> bool:
+    """图是否停在 interrupt（人工审核）。invoke 返回含 __interrupt__ 即暂停。"""
+    return isinstance(result, dict) and "__interrupt__" in result
+
+
 def run_p0_p1_p2_p3loop(project_root: str, run_id: str | None = None, runs_dir: str = "runs",
                         extra_read_roots: list[str] | None = None,
                         input_source_override: str | None = None,
                         max_iterations: int = 3,
-                        target_example: str | None = None) -> GraphState:
-    """便捷入口：跑 P0→P1→P2→P3 + 修复闭环（v2），到质检通过或 IterGuard 上限。"""
-    # 修复循环可能多轮，放宽 LangGraph 递归上限（节点数 × 轮数）
-    return build_p0_p1_p2_p3loop_graph().invoke(
+                        target_example: str | None = None,
+                        human_review: bool = False) -> GraphState:
+    """便捷入口：跑 P0→P1→P2→P3 + 修复闭环（默认全自动，质检 PASS 即收尾）。
+    human_review=True 时质检 PASS 后在 human_review 暂停（interrupt），返回含 __interrupt__；
+    用 resume_p3loop 注入人工决定续跑。"""
+    run_id = run_id or _new_run_id()
+    ck = _make_checkpointer(runs_dir, run_id) if human_review else None  # interrupt 才需要 checkpointer
+    graph = build_p0_p1_p2_p3loop_graph(checkpointer=ck, human_review=human_review)
+    cfg = {"recursion_limit": 50}
+    if human_review:
+        cfg["configurable"] = {"thread_id": run_id}
+    return graph.invoke(
         _init_state(project_root, run_id, runs_dir, extra_read_roots,
-                    input_source_override, max_iterations, target_example),
-        {"recursion_limit": 50})
+                    input_source_override, max_iterations, target_example), cfg)
+
+
+def resume_p3loop(run_id: str, decision: str, patch: str = "", runs_dir: str = "runs") -> GraphState:
+    """人工审核后续跑：从 checkpoint 恢复，注入 {decision, patch}，按 approve/revise/redesign 分流。
+    可能再次停在下一轮 human_review（返回含 __interrupt__），如此往复直到 approve。"""
+    from langgraph.types import Command
+    graph = build_p0_p1_p2_p3loop_graph(
+        checkpointer=_make_checkpointer(runs_dir, run_id), human_review=True)
+    cfg = {"recursion_limit": 50, "configurable": {"thread_id": run_id}}
+    return graph.invoke(Command(resume={"decision": decision, "patch": patch}), cfg)
 
 
 if __name__ == "__main__":
@@ -175,12 +220,44 @@ if __name__ == "__main__":
                         "P0 挑标注文件非确定性时用它兜底，如 .../OS-Atlas/web_domain/fineweb_3m.json）")
     p.add_argument("--target-example", default=None, dest="target_example",
                    help="输出样例文件（确定性派生 target_schema；缺省自动探测项目内 example.jsonl）")
+    p.add_argument("--resume", default=None, dest="resume_run_id",
+                   help="人工审核后续跑：传要恢复的 run_id（从 runs/<run_id>/checkpoint.sqlite 恢复）")
+    p.add_argument("--decision", default="approve", choices=["approve", "revise", "redesign"],
+                   help="人工决定：approve 通过定版 / revise 回P3.3微调 / redesign 回P1重设计")
+    p.add_argument("--patch", default="", help="人工否决时给的方向（自由文本，喂修复/重设计 brief）")
+    p.add_argument("--human-review", action="store_true", dest="human_review",
+                   help="开启人工审核环（质检 PASS 后暂停转人工；默认关=全自动，PASS 即收尾）")
     args = p.parse_args()
+
+    def _report_pause(result):
+        """暂停在人工审核 → 打印待办与续跑命令。返回 True 表示已暂停。"""
+        if not _is_paused(result):
+            return False
+        rf = ""
+        try:
+            rf = (result["__interrupt__"][0].value or {}).get("review_file", "")
+        except Exception:  # noqa: BLE001
+            pass
+        rid = result.get("run_id") or args.resume_run_id
+        print(f"\n⏸  已暂停待人工审核。审核料：{rf}")
+        print(f"   续跑：python -m autobots.graph.build_graph --resume {rid} "
+              f"--decision approve|revise|redesign [--patch \"方向\"]")
+        return True
+
+    if args.resume_run_id:
+        final = resume_p3loop(args.resume_run_id, args.decision, args.patch)
+        if not _report_pause(final):
+            print("✅ 人工 approve，闭环收尾。run_id:", args.resume_run_id)
+            print("P3 best:", final.get("p3_best"))
+        raise SystemExit(0)
 
     if args.p3_loop:
         final = run_p0_p1_p2_p3loop(args.project_root, extra_read_roots=args.data_roots,
                                     input_source_override=args.input_source,
-                                    max_iterations=args.max_iter, target_example=args.target_example)
+                                    max_iterations=args.max_iter, target_example=args.target_example,
+                                    human_review=args.human_review)
+        if _report_pause(final):
+            raise SystemExit(0)
     elif args.p3:
         final = run_p0_p1_p2_p3(args.project_root, extra_read_roots=args.data_roots,
                                 input_source_override=args.input_source,

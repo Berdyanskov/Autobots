@@ -227,7 +227,8 @@ def run_design(understanding: ProjectUnderstanding, target_project_root: str | P
                version: int = 1, runs_root: str | Path | None = None,
                output_dir: str | Path | None = None, model=None,
                extra_read_roots: list[str] | None = None,
-               refine_rounds: int = 1, target_schema_anchor=None) -> DesignOutput:
+               refine_rounds: int = 1, target_schema_anchor=None,
+               direction_patch: str = "") -> DesignOutput:
     """跑一次 P1：基于 P0 理解产出 DesignOutput，并按需写出三份产物到 output_dir。
 
     refine_rounds：自检闸发现【硬问题】（必填字段空）时有界再投几轮（默认 1）。
@@ -247,7 +248,11 @@ def run_design(understanding: ProjectUnderstanding, target_project_root: str | P
             d.target_schema = target_schema_anchor
         return d
 
-    messages = [{"role": "user", "content": _design_brief(understanding, target_schema_anchor)}]
+    brief = _design_brief(understanding, target_schema_anchor)
+    if direction_patch.strip():  # 人工审核打回·重设计方向（refine0702 §1.4），最高优先注入
+        brief = (f"【人工审核打回·重设计方向（最高优先，务必据此调整设计）】\n{direction_patch.strip()}\n\n"
+                 + brief)
+    messages = [{"role": "user", "content": brief}]
     design = _anchor(invoke_structured_agent(agent, model, messages, DesignOutput))
 
     _anchor_fields = [f.name for f in target_schema_anchor.fields] if target_schema_anchor else None
