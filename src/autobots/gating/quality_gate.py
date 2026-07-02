@@ -207,6 +207,14 @@ def aggregate_and_judge(reviews, stats, *, config_path=None):
     if abstain_rate > amax:
         soft_warnings_extra.append(
             f"评审弃权率 {abstain_rate:.0%} 偏高（>{amax:.0%}）——reviewer 不稳，接地率可信度打折，建议修评审")
+    # 满分护栏（refine0702 §7.2）：接地率异常高 → 疑 reviewer 偏松/未鉴别（假阳性），挂显著警告。
+    # 不硬判 fail（人工闸未建前硬判会死循环，修复救不了"裁判太松"）；人工闸落地后升级为硬路由转人工。
+    guard = cfg.get("guardrails", {})
+    sus = guard.get("suspicious_grounding_min", 0.95)
+    if nj >= 10 and grounding_pass_rate >= sus:
+        soft_warnings_extra.append(
+            f"⚠️ 接地率 {grounding_pass_rate:.0%} 异常高（≥{sus:.0%}）——有鉴别力的裁判在真实合成数据上极少给满分，"
+            f"reviewer 可能偏松/未鉴别（假阳性风险），此结果需【人工抽检校准】后才可信（refine0702 §7.2）")
     smin = hard.get("schema_valid_rate_min", 1.0)
     if stats and stats.schema_valid_rate < smin:
         hard_failures.append(f"schema 合法率 {stats.schema_valid_rate:.2%} < 下限 {smin:.0%}")

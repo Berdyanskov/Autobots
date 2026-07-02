@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -34,8 +35,9 @@ logger = logging.getLogger(__name__)
 
 
 def _new_run_id() -> str:
-    # 运行时用本地时间生成；同秒多次运行可由调用方显式传 run_id 覆盖
-    return "run_" + time.strftime("%Y%m%d_%H%M%S", time.localtime())
+    # 时间戳 + pid：秒级时间戳并发易撞（同秒起多个 run → 同一 run_id → 写进同一目录、iter 互相覆盖），
+    # 附 pid 保证【并发唯一】。调用方仍可显式传 run_id 覆盖。
+    return "run_" + time.strftime("%Y%m%d_%H%M%S", time.localtime()) + f"_{os.getpid()}"
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]  # src/autobots/graph/nodes.py -> 仓库根
@@ -325,7 +327,7 @@ def p3_qc_node(state: GraphState) -> dict[str, Any]:
         read_roots=state.get("extra_read_roots"),
         target_root=project_root,
         iter_dir=iter_dir,
-        logger=logger)
+        logger=logger, iteration=iteration)
     logger.info("P3 [QC iter=%d %s] | 接地通过率 %.0f%%", iteration,
                 "PASS" if verdict.passed else "FAIL", verdict.grounding_pass_rate * 100)
 

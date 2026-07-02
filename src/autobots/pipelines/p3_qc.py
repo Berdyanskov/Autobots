@@ -63,19 +63,26 @@ def build_failure_report(iter_dir, verdict_dict: dict, max_reasons: int = 6) -> 
         lines.append(f"- [硬] {h}")
     for w in verdict_dict.get("soft_warnings", []):
         lines.append(f"- [软] {w}")
-    # 载入这批实际记录（把失败条的真实 Q/A 摆给修复 agent 看——比抽象理由更能定位生成器缺陷）
-    recs = {}
-    bp = iter_dir / "dataset_batch.jsonl"
-    if bp.exists():
-        for i, ln in enumerate(bp.read_text(encoding="utf-8").splitlines()):
-            if ln.strip():
-                try:
-                    recs[i] = json.loads(ln)
-                except json.JSONDecodeError:
-                    pass
+    # 载入实际记录（把失败条的真实 Q/A 摆给修复 agent 看——比抽象理由更能定位生成器缺陷）。
+    # A/B 分治（refine0702 §2.1）：A 逐条 Q/A 按 review index 回查，必须读【A 实评的抽样】grounding_sample
+    # （index 才对齐）；无抽样文件则回退全量池（向后兼容旧 run）。B 批级证据读【全量池】dataset_batch。
+    def _load_indexed(path):
+        d = {}
+        if path.exists():
+            for i, ln in enumerate(path.read_text(encoding="utf-8").splitlines()):
+                if ln.strip():
+                    try:
+                        d[i] = json.loads(ln)
+                    except json.JSONDecodeError:
+                        pass
+        return d
+
+    pool_recs = _load_indexed(iter_dir / "dataset_batch.jsonl")
+    sample_path = iter_dir / "grounding_sample.jsonl"
+    sample_recs = _load_indexed(sample_path) if sample_path.exists() else pool_recs
 
     def _qa_snippet(idx):
-        r = recs.get(idx)
+        r = sample_recs.get(idx)
         if not isinstance(r, dict):
             return ""
         msgs = r.get("messages") or []
@@ -106,9 +113,9 @@ def build_failure_report(iter_dir, verdict_dict: dict, max_reasons: int = 6) -> 
 
     # 批级指标失败时附【可操作证据】（refine0629 乙：让 B 的反馈像 A 一样可定位，而非光秃数字）
     hard_text = " ".join(verdict_dict.get("hard_failures", []))
-    if recs and any(k in hard_text for k in ("重复度", "distinct", "重复率")):
+    if pool_recs and any(k in hard_text for k in ("重复度", "distinct", "重复率")):
         from ..evaluators.batch_evaluator import batch_evidence
-        ev = batch_evidence([recs[i] for i in sorted(recs)])
+        ev = batch_evidence([pool_recs[i] for i in sorted(pool_recs)])
         evlines: list[str] = []
         if "重复度" in hard_text and ev["repetition"]:
             evlines += ["  · 最重复的样本（看高频重复词 → 多半是 prompt/模板在自我重复）："]
@@ -124,7 +131,7 @@ def build_failure_report(iter_dir, verdict_dict: dict, max_reasons: int = 6) -> 
 
 
 def run_p3_qc(design: DesignOutput, generated_dir, *, read_roots, target_root, iter_dir,
-              eval_config=None, logger=None):
+              eval_config=None, logger=None, iteration: int = 0):
     """P3 v1 QC 单趟。返回 BatchVerdict；产物写到 iter_dir。"""
     iter_dir = Path(iter_dir)
     cfg = _load_eval_cfg(eval_config)
@@ -151,15 +158,29 @@ def run_p3_qc(design: DesignOutput, generated_dir, *, read_roots, target_root, i
         return verdict
     log(f"P3.1 实得 {len(records)} 条")
 
-    # B 确定性批级评估
+    # B 确定性批级评估——在【全量池】上算（refine0702 §2.1：集合级指标 distinct/dedup 在子集上
+    # 会系统性低估问题；B 近零成本，必须全量）。
     stats = evaluate_batch(records, (design.target_schema.json_schema or None))
     (iter_dir / "rule_check_results.json").write_text(
         stats.model_dump_json(indent=2), encoding="utf-8")
-    log(f"P3.B schema合法率={stats.schema_valid_rate:.0%} 去重率={stats.dedup_rate:.0%} "
-        f"distinct-2={stats.distinct_2:.2f}")
+    log(f"P3.B（全量 {len(records)} 条）schema合法率={stats.schema_valid_rate:.0%} "
+        f"去重率={stats.dedup_rate:.0%} distinct-2={stats.distinct_2:.2f}")
 
-    # A 逐条接地评审（并行）
-    chunks, flat = review_batch(records, chunk_size=chunk_size, route="reviewer")
+    # A 逐条接地评审——【抽样】即可（refine0702 §2.1/§2.2：接地率是逐条均值，随机抽样是无偏估计，
+    # 省 VLM）。仅当 池 > a_sample_size 才抽；抽样写出 grounding_sample.jsonl，失败报告据它按 index 回查 Q/A。
+    a_n = int(cfg.get("a_sample_size", batch_size))
+    if len(records) > a_n:
+        import random
+        # 种子【随迭代号变】→ 每轮换一批评审样本（refine0702 §2.3/§7.1：防生成器"应试"固定评估集；
+        # 固定种子会每轮抽同一批 index、正踩应试）。同轮内可复现。
+        idx = sorted(random.Random(20260702 + iteration).sample(range(len(records)), a_n))
+        sample = [records[i] for i in idx]
+        log(f"P3.A 从 {len(records)} 条池随机抽 {a_n} 条评审（轮换种子，接地率无偏估计，省 VLM）")
+    else:
+        sample = records
+    (iter_dir / "grounding_sample.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in sample), encoding="utf-8")
+    chunks, flat = review_batch(sample, chunk_size=chunk_size, route="reviewer")
     cdir = iter_dir / "chunk_reviews"
     cdir.mkdir(parents=True, exist_ok=True)
     for ch in chunks:

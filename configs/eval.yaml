@@ -4,7 +4,11 @@ eval:
   # ---- 3.1 小规模生成批量 ----
   # eval 与 gen 解耦（refine0630 §4）：质检判定只信 eval_batch（够大才有统计意义）；
   # 验收/试跑用 gen_batch（小、快、省）。别用一个 batch_size 既当评估又当试跑。
-  eval_batch_size: 50       # 质检评估批：接地率/多样性只在它上面算（够大才反映真实质量）
+  eval_batch_size: 50       # 【生成池】：每轮 QC 生成多少条。B（集合级指标）在【全量池】上算
+                            #   （refine0702 §2.1：子集会系统性低估重复/高估多样，B 必须全量）
+  a_sample_size: 100        # 【A 接地评审的抽样上限】：接地率是逐条均值，随机抽样即无偏估计，省 VLM
+                            #   （refine0702 §2.2：n=50 在 80% 阈值附近 CI±12% 太噪，宜 ~100）。
+                            #   仅当 池 > 它 时才抽样；当前池=50 ≤ 100，故暂等于全量（放大池后自动生效）。
   gen_batch_size: 8         # 验收闸/开发试跑批（小、快；P2/修复验收闸用它）
   chunk_size: 10            # A 评审每 chunk 条数（逐条·并行的并行粒度）
   # eval 生成墙钟预算随 batch 缩放（refine0630：固定 900 对 batch 50 太小；VLM 慢，N 条需 N×延迟）：
@@ -28,6 +32,11 @@ eval:
   soft:
     quality_min_warn: 0.50         # 平均质量分低于此 → 告警（不直接 fail）
     enforce_soft: false            # true 则软信号也参与硬判定
+
+  # ---- 护栏（refine0702 §7.2：假阳性/裁判放水）----
+  guardrails:
+    suspicious_grounding_min: 0.95  # 接地率≥此(尤其100%)→ 疑 reviewer 偏松/未鉴别，挂显著警告、需人工抽检校准。
+                                    # 不硬判 fail：人工闸未建前硬判会死循环（修复救不了"裁判太松"）。人工闸落地后升级为硬路由转人工。
 
   # 冲突优先级：硬信号优先（任一硬信号不达标 → fail，无论软信号多好）
   priority: hard_first
