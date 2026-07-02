@@ -79,6 +79,13 @@ def _run_generator(generated_dir, entry_rel, inp, limit, timeout=240, python_exe
     env["PYTHONPATH"] = str(_REPO_ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
     # 让 .sh 里的 `python` 解析到选定解释器（沙箱 env 或本 env，均含 autobots 依赖）
     env["PATH"] = str(Path(py).parent) + os.pathsep + env.get("PATH", "")
+    # 注入沙箱配置的 env（HF_HOME 等——本地小模型缓存走持久大盘、跨 run 共享，refine0702 §4）
+    try:
+        from ..runtime.sandbox import load_cfg as _load_sb
+        for _k, _v in (_load_sb().get("env") or {}).items():
+            env[str(_k)] = str(_v)
+    except Exception:  # noqa: BLE001
+        pass
     entry_path = str(Path(generated_dir) / entry_rel)
     runner = ["bash", entry_path] if entry_rel.endswith(".sh") else [py, entry_path]
     cmd = runner + ["--input", str(inp), "--output", str(out), "--limit", str(limit)]

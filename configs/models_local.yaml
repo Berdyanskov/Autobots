@@ -1,0 +1,24 @@
+# 本地小模型菜单（人策展 = 模式A，refine0702-solvers.md）。
+# 权重【不入仓库】：走 HF_HOME 大盘缓存（/inspire/hdd/.../sqgao/hf_cache），仓库只留这份指针+能力卡。
+# P1 从菜单按【子问题任务标签 ↔ 卡片 task_tags 匹配】选型；菜单没有合适的 → 回退 VLM。
+# 新增模型 = 人预下载 + 在此加一张能力卡（+ 对应 kind 有 L1 适配器）。运行时【不实时下载/研究】。
+models:
+  - id: grounding-dino-tiny
+    kind: detect                          # 求解器类别 → 对应 autobots.solvers 里的 detect 适配器
+    model_id: IDEA-Research/grounding-dino-tiny
+    revision: main
+    # ---- 能力卡（P1 据此选，refine0702 §7.2：卡片才是菜单的灵魂）----
+    good_at: >-
+      开放词表目标检测：给一句指代短语（如 "the orange box"、"blue car in background"），
+      框出图中对应物体。点定位任务取【框中心】即得归一化点。
+    io: >-
+      输入 image + text(指代短语)；输出 [{box:[x1,y1,x2,y2] 归一化0-1, label, score}]。
+      多命中取 score 最高；无命中应显式返回空（交调用方判 skip/降级）。
+    task_tags: [detection, grounding, referring, spatial, point-localization, bbox, open-vocabulary]
+    hardware: "GPU 优先（推理约 1.5GB 显存）；无卡可 CPU（慢很多）"
+    cost: 本地一次前向；远低于 VLM 调用（且不产生 API 费用）
+    limits: >-
+      花哨/密集小目标或抽象区域（如"free space"、"第二个物体"这类需计数/推理的指代）易漏检或框偏；
+      开放词表对生僻/长描述召回下降。这类仍宜 VLM 或工具+VLM 协同。
+    deps: [torch, transformers, pillow]   # 沙箱按需装
+    trust_remote_code: false

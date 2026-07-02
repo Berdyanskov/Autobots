@@ -9,3 +9,4 @@
 人策展的注册表事实（bin-2）/ P1 从菜单选（bin-1 原则），绝不把"GUI 用 X"写进通用 prompt。
 """
 from .env import probe_env, render_env_summary  # noqa: F401
+from .registry import find_by_kind, load_registry, render_menu  # noqa: F401
