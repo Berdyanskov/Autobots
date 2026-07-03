@@ -131,6 +131,42 @@ def _check_media_paths(records, sample: int = 5) -> list[str]:
     return out
 
 
+def _check_input_provenance(records, inp, read_roots, target_root, sample: int = 5) -> list[str]:
+    """输出图片必须来自【声明的输入域】= input_source 所在目录 + --data-roots（refine0703 B1）。
+    指向域外（尤其项目内 benchmark 目录）→ issue：防生成器无视 input_source pin、去抓未声明的数据。
+    通用原则（非任务配方）：只从声明的输入取数据，别乱翻项目内其它文件/目录。"""
+    roots = []
+    try:
+        ip = Path(inp).resolve()
+        roots.append(ip if ip.is_dir() else ip.parent)
+    except Exception:  # noqa: BLE001
+        pass
+    for r in (read_roots or []):
+        try:
+            roots.append(Path(r).resolve())
+        except Exception:  # noqa: BLE001
+            pass
+    if not roots:
+        return []   # 无可判定的域 → 不误报
+
+    def _under(p) -> bool:
+        try:
+            pr = Path(p).resolve()
+        except Exception:  # noqa: BLE001
+            return True  # 解析不了就不误报
+        return any(pr == root or str(pr).startswith(str(root) + os.sep) for root in roots)
+
+    bad = []
+    for rec in records[:sample]:
+        for p in _iter_media_paths(rec):
+            if Path(p).is_absolute() and Path(p).exists() and not _under(p) and p not in bad:
+                bad.append(p)
+    if bad:
+        return [f"输出图片不在【声明的输入域】(input_source/--data-root)内：{bad[:3]}——"
+                "生成器疑似读取了【未声明的数据】（如项目内 benchmark 目录）；只允许从 input_source(+data-roots) 取数据"]
+    return []
+
+
 def smoke_run_generator(design: DesignOutput, generated_dir: str | Path, entrypoint: str, *,
                         read_roots: list[str] | None = None, target_root: str | Path = ".",
                         limit: int = 2, timeout: int = 240):
@@ -212,6 +248,7 @@ def smoke_run_generator(design: DesignOutput, generated_dir: str | Path, entrypo
             warnings.append("target_schema.json_schema 非法，跳过输出校验")
     if records:  # 图片/文件路径必须是【绝对路径】且真实存在（防相对路径 / 回退复制样例）
         issues += _check_media_paths(records)
+        issues += _check_input_provenance(records, inp, read_roots, target_root)
     if not issues:
         warnings.append(f"试跑产出 {len(records)} 条并通过 schema 校验"
                         + (f"（沙箱 env 已装 {reqs}）" if reqs else ""))
@@ -318,8 +355,10 @@ IMPL_SYSTEM = (
     "**严禁无信息的占位答案**（如裸 'Yes'/'No'、回显问题）。\n"
     "  ③ 失败要诊断：逐样本处理用 try/except，跳过时【记录原因】（用 `autobots.toolkit.SkipLog`）、末尾 print 到 stderr；"
     "**严禁静默产 0 条**让人猜。\n"
-    "【铁律·禁回退复制样例】**严禁硬编码任何路径**、**严禁把输出样例/示例文件当输入回退复制**冒充合成；"
-    "input_source 无可用数据时要【报错退出 / 写 blocking_questions】，绝不静默把样例洗一遍。\n"
+    "【铁律·只从声明的输入取数据】数据【只能】来自 spec 的 runtime.input_source（+ 允许的 data-roots）；"
+    "**严禁读取项目目录内其它文件/子目录当数据源**（那常是参考/评测资料，不是你的输入）。"
+    "**严禁硬编码任何路径**、**严禁把输出样例/示例文件当输入回退复制**冒充合成；"
+    "input_source 无可用数据时要【报错退出 / 写 blocking_questions】，绝不静默把样例洗一遍、也绝不去别处翻数据。\n"
     "【铁律·只管生产、不自评审（分层职责，通用原则）】生成器的职责是【产出数据】，接地质检由下游 P3 统一做。"
     "spec 里的 review_rules / adversarial_checkpoints 是【P3 评判用的规格，不是让你在生成器里自建一道 reviewer 过滤】——"
     "**严禁在生成器内部再调 reviewer/打分把大批样本筛掉**（那会双重评审、翻倍 VLM 成本，还把产出批量吞没到远小于 --limit，"
