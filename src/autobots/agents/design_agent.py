@@ -219,8 +219,22 @@ def _design_brief(pu: ProjectUnderstanding, output_anchor=None) -> str:
         "  生成器做『读原始数据 → 加工 → 产出 target_schema 形状』的转换；输入字段【可不同于】输出字段，别把两者混为一谈。\n\n"
         "【运行时能力约束】生成器/评审将运行在如下环境，设计的每一步都不得超出它：\n"
         f"{RUNTIME_CAPABILITIES}\n\n"
-        "=== P0 项目理解报告 ===\n" + pu.to_markdown()
+        + _solver_menu_block()
+        + "=== P0 项目理解报告 ===\n" + pu.to_markdown()
     )
+
+
+def _solver_menu_block() -> str:
+    """注入【实时环境探测 + 本地小模型菜单】（refine0702 L0/L2/L3）：让 P1 按硬件+菜单选型
+    （接地事实类子问题优先专用工具/传统算法，开放式语言用 LLM/VLM，塞不下就降级）。探测失败则跳过。"""
+    try:
+        from ..solvers import render_env_summary, render_menu
+        return (render_env_summary() + "\n\n" + render_menu() + "\n"
+                "【选型指引】把任务拆成子问题，每个选『能胜任的最便宜』工具：坐标/定位/文字这类【接地事实】"
+                "优先用菜单里的求解器或传统算法（比 VLM 猜准且省）；开放式语言/推理用 LLM/VLM；"
+                "选本地模型前对照上面 env 的空闲显存判是否塞得下，塞不下则降级 CPU/大模型/传统算法。\n\n")
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def run_design(understanding: ProjectUnderstanding, target_project_root: str | Path, *,

@@ -141,18 +141,19 @@ def smoke_run_generator(design: DesignOutput, generated_dir: str | Path, entrypo
     if not (Path(generated_dir) / entry_rel).exists():
         return GateResult(ok=False, issues=["未找到可执行入口（generated/ 下无 .py/.sh）"])
 
-    # 静态防 stub：合成任务的生成器必须【真调模型】（design.model_routing 指了模型），
-    # 否则就是产出 schema 合法但空洞记录、骗过 gate 的 stub。
+    # 静态防 stub：合成任务的生成器必须【真调某个求解器】（LLM/VLM 或本地 solver 适配器），
+    # 否则就是产出 schema 合法但空洞记录、骗过 gate 的 stub。（refine0702：solver 也算真调，不再强制 llm_*）
     gdir = Path(generated_dir)
     code = "\n".join(p.read_text(encoding="utf-8", errors="ignore")
                      for p in gdir.rglob("*")
                      if p.is_file() and p.suffix in (".py", ".sh") and "__pycache__" not in p.parts)
     routes_a_model = bool((design.model_routing.generator or "").strip()
                           or (design.model_routing.reviewer or "").strip())
-    if routes_a_model and not any(s in code for s in ("autobots.runtime", "llm_vlm", "llm_text")):
+    if routes_a_model and not any(s in code for s in
+                                  ("autobots.runtime", "llm_vlm", "llm_text", "autobots.solvers")):
         return GateResult(ok=False, issues=[
-            "生成器全程未调用模型（无 autobots.runtime / llm_vlm / llm_text 引用）——疑似 stub；"
-            "合成任务必须经模型生成内容，请按 spec 用 llm_vlm/llm_text 调对应路由"])
+            "生成器全程未调用任何求解器（无 llm_vlm/llm_text 也无 autobots.solvers 引用）——疑似 stub；"
+            "合成任务必须经模型/求解器生成内容：语言用 llm_vlm/llm_text，接地事实（坐标/文字）用 solver 适配器"])
 
     src = (design.runtime.input_source or "").strip()
     if not src:
