@@ -28,6 +28,8 @@ sandbox:
     - jsonschema
     - imageio
     - ijson                        # 流式解析大 json（如 OS-Atlas seeclick_web.json 434M）
+    - torch                        # solver 本地小模型（GroundingDINO 等）推理，refine0702 模式A
+    - transformers                 # HF 模型加载（AutoModelForZeroShotObjectDetection 等）
 
   # ---- 注入生成器子进程的环境变量（refine0702 §4）----
   # 本地小模型缓存走【持久大盘】：跨 run/跨项目共享、HF 按 repo+revision 自去重，避免重复下载。
