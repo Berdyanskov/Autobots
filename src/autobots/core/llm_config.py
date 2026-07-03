@@ -96,13 +96,25 @@ def resolve_agent(agent_name: str, config_path: str | Path | None = None) -> dic
 
     return {"endpoint": ep_id, "base_url": ep["base_url"],
             "api_key": ep["api_key"], "model": ep["model"], "params": params,
-            "extra_body": ep.get("extra_body")}  # 端点级透传（如 Qwen 关思考）
+            "extra_body": ep.get("extra_body"),  # 端点级透传（如 Qwen 关思考）
+            "no_proxy": ep.get("no_proxy", False)}  # 内网端点：绕外网代理直连
 
 
 def get_model_for_agent(agent_name: str, config_path: str | Path | None = None):
     """按 configs/models.yaml 为指定 agent 构造 langchain ChatModel（OpenAI 兼容）。"""
     r = resolve_agent(agent_name, config_path)
     from langchain_openai import ChatOpenAI
+
+    # 内网端点绕代理：把 host 加进 NO_PROXY，httpx（走 env 代理自动探测）便对它直连，
+    # 不经外网 SOCKS 代理（否则内网 vllm 端点 SSL 连不上）。免去每次跑手设 NO_PROXY。
+    if r.get("no_proxy"):
+        from urllib.parse import urlparse
+        host = urlparse(r["base_url"]).hostname
+        if host:
+            for var in ("NO_PROXY", "no_proxy"):
+                cur = os.environ.get(var, "")
+                if host not in cur.split(","):
+                    os.environ[var] = (cur + "," + host).lstrip(",")
 
     kwargs: dict[str, Any] = {"model": r["model"], "api_key": r["api_key"],
                               "base_url": r["base_url"], **r["params"]}

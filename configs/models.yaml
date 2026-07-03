@@ -1,48 +1,32 @@
 # 统一的「模型端点 + agent 路由」配置（可提交）。
 # 密钥 / 内网 URL 一律用 ${ENV_VAR} 引用 .env，绝不要把真实值写进本文件。
 # 由 src/autobots/core/llm_config.py 的 get_model_for_agent(<agent>) 读取。
+#
+# 2026-07-03：全阶段统一用自部署 Qwen3.5-397B-A17B（多模态，含 VLM）；DeepSeek/阿里云已停用。
 
-endpoints:                          # 命名端点表（可被多个 agent 复用）
-  qwen397b:                         # 服务器部署的 Qwen3.5-397B（OpenAI 兼容接口）
-    base_url: ${QWEN397B_BASE_URL}
-    api_key:  ${QWEN397B_API_KEY}
+endpoints:
+  qwen35:                           # 自部署 Qwen3.5-397B-A17B（内网 vllm，OpenAI 兼容，文本+视觉）
+    base_url: ${QWEN35_BASE_URL}
+    api_key:  ${QWEN35_API_KEY}
     model:    Qwen3.5-397B-A17B
-    extra_body:                     # 关闭 Qwen 思考模式：否则思考文本会混入 tool-call 参数 → 服务端 400
+    no_proxy: true                  # 内网端点：get_model_for_agent 把 host 加进 NO_PROXY 直连、绕外网代理
+    extra_body:                     # 关思考：否则思考文本混入 tool-call 参数 / 污染结构化输出
       chat_template_kwargs:
         enable_thinking: false
-  deepseek:                         # DeepSeek V4（OpenAI 兼容外部 API）
-    base_url: ${DEEPSEEK_BASE_URL}
-    api_key:  ${DEEPSEEK_API_KEY}
-    model:    ${DEEPSEEK_MODEL_NAME}
-    extra_body:                     # 关思考：否则强制 tool_choice 会被拒（400 thinking mode）
-      thinking:
-        type: disabled
 
-  aliyun_vl:                        # 阿里云百炼 Qwen 多模态（VLM；OpenAI 兼容）
-    base_url: ${ALICLOUD_BASE_URL}
-    api_key:  ${ALICLOUD_API_KEY}
-    model:    ${ALICLOUD_MODEL_NAME}
-
-  openrouter_free:                  # 外部 API，备用 / 本机快速试验
-    base_url: https://openrouter.ai/api/v1
-    api_key:  ${OPENROUTER_API_KEY}
-    model:    nex-agi/nex-n2-pro:free
+  # ---- 以下已停用（2026-07-03），保留仅供参考；无 agent 路由到它们、不会被解析 ----
+  # deepseek:  { base_url: ${DEEPSEEK_BASE_URL}, api_key: ${DEEPSEEK_API_KEY}, model: ${DEEPSEEK_MODEL_NAME} }
+  # aliyun_vl: { base_url: ${ALICLOUD_BASE_URL}, api_key: ${ALICLOUD_API_KEY}, model: ${ALICLOUD_MODEL_NAME} }
 
 defaults:                           # 未在 agents 中列出的 agent 用这里的端点与参数
-  endpoint: deepseek                # qwen397b 已下线，默认切 DeepSeek
+  endpoint: qwen35
   temperature: 0.0
-  max_tokens: 8192                  # 结构化输出 JSON 较长，给足以免参数被截断（DeepSeek 输出上限）
+  max_tokens: 8192                  # 结构化输出 JSON 较长，给足以免参数被截断
 
-agents:                             # agent 名 -> 端点（字符串简写）或 {endpoint, 参数覆盖}
-  context_learning: deepseek
-  design:           deepseek
-  implementation:   deepseek        # P2 写生成器代码（文本/代码模型即可）
-  # 下游 P2/P3 运行时路由名（DesignOutput.model_routing 引用；generated/ 代码经 autobots.runtime 调用）：
-  generator:        aliyun_vl       # 生成器运行时调的 VLM（GUI 截图任务）
-  reviewer:         aliyun_vl       # P3-A 逐条评审 VLM
-  nli:              deepseek        # P3-B NLI / 探针（文本）
-  # implementation:  qwen397b
-  # chunk_review:    qwen397b
-  # aggregator:
-  #   endpoint: openrouter_free
-  #   temperature: 0.2
+agents:                             # 全阶段大模型统一 Qwen3.5（含 VLM 路由 generator/reviewer——该模型收图）
+  context_learning: qwen35
+  design:           qwen35
+  implementation:   qwen35
+  generator:        qwen35          # 生成器运行时调的 VLM
+  reviewer:         qwen35          # P3-A 逐条评审 VLM
+  nli:              qwen35          # P3-B NLI / 探针（文本）
