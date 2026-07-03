@@ -233,9 +233,11 @@ def _solver_menu_block() -> str:
     try:
         from ..solvers import render_env_summary, render_menu
         return (render_env_summary() + "\n\n" + render_menu() + "\n"
-                "【选型指引】把任务拆成子问题，每个选『能胜任的最便宜』工具：坐标/定位/文字这类【接地事实】"
-                "优先用菜单里的求解器或传统算法（比 VLM 猜准且省）；开放式语言/推理用 LLM/VLM；"
-                "选本地模型前对照上面 env 的空闲显存判是否塞得下，塞不下则降级 CPU/大模型/传统算法。\n\n")
+                "【选型指引·据此设计 generation_plan】先看本任务【答案本身】是不是一个可被工具客观获取的"
+                "【接地事实】（如目标的点/框坐标、文字内容、类别）：若是、且上面菜单有能胜任的工具，"
+                "generation_plan 就【必须用该工具取事实】、让 VLM 只负责组织语言——"
+                "【别让 VLM 直接猜坐标/位置】（它说不准精确位置，是之前接地率上不去的主因）。"
+                "开放式语言/推理才用 LLM/VLM。选本地模型前对照上面 env 空闲显存判是否塞得下，塞不下则降级 CPU/大模型/传统算法。\n\n")
     except Exception:  # noqa: BLE001
         return ""
 
