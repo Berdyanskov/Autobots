@@ -5,6 +5,9 @@ sandbox:
   enabled: true
   backend: conda
   python: "3.12"
+  # 依赖含 torch 时改建 venv --system-site-packages 继承【系统预装的 GPU torch】（本机 NGC 容器：
+  # PIP_CONSTRAINT 锁 torch 为 nv 特制构建、conda 环境 pip 装不了，refine0702 L1 实测）。
+  system_python: /usr/bin/python3
   # 固定基座：保证 generated 代码能 `from autobots.runtime import ...` 调模型（不含 langgraph 编排依赖）
   # socksio 必装：本环境走 SOCKS 代理，缺它 httpx 连不上模型 API（VLM 调用全失败）
   # pillow 必装：toolkit.image_size 依赖它；既作为通用原语提供就得可靠可用，别让 agent 漏声明就崩
