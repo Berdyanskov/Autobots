@@ -38,9 +38,9 @@ sandbox:
   # 本地小模型缓存走【持久大盘】：跨 run/跨项目共享、HF 按 repo+revision 自去重，避免重复下载。
   # 权重不入仓库；预下载的模型放这，沙箱里生成器/适配器加载时靠这些 env 找到。
   env:
-    HF_HOME: /inspire/hdd/project/video-understanding/public/personal/sqgao/hf_cache
-    HF_HUB_CACHE: /inspire/hdd/project/video-understanding/public/personal/sqgao/hf_cache/hub
-    TORCH_HOME: /inspire/hdd/project/video-understanding/public/personal/sqgao/hf_cache/torch
+    HF_HOME: /inspire/qb-ilm/project/video-understanding/public/personal/sqgao/hf_cache
+    HF_HUB_CACHE: /inspire/qb-ilm/project/video-understanding/public/personal/sqgao/hf_cache/hub
+    TORCH_HOME: /inspire/qb-ilm/project/video-understanding/public/personal/sqgao/hf_cache/torch
 
   # ---- 资源 / 超时 ----
   setup_timeout_sec: 1200          # conda create + pip install 首次较慢
