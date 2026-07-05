@@ -24,6 +24,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from ..toolkit import SkipLog  # noqa: F401 —— re-export，逃生舱一处 import
+
 
 def default_read_items(input_source):
     """【默认输入解析】jsonl / json 数组 → 逐条 yield item（复用 toolkit.stream_records，流式、Decimal 安全）。
@@ -114,6 +116,9 @@ def _load_schema(base_dir):
         return None
 
 
+load_target_schema = _load_schema   # 公开别名：逃生舱里 agent 自己建 writer 时取 schema 用
+
+
 def run_generator(generate_records, *, read_items=None, base_dir=None, argv=None) -> int:
     """骨架 main（通用控制流；输入解析与单元转换都是洞、可换）。
     解析 --input/--output/--limit/--seed → 派生 schema → 【read_items 解析输入为单元流】 →
@@ -172,4 +177,14 @@ HARNESS_API = (
     "        务必【懒迭代/流式 yield】(大文件不炸、配合 --limit 早停)。\n"
     "  骨架已负责：认 --limit(=产出目标)、逐单元 try/except 跳过并计数、按 target_schema 校验后写 JSONL、随机种子、汇总。\n"
     "  **别自己写这些样板**。洞里按需调：llm_vlm/llm_text（语言）、autobots.solvers 的 detect 等（接地事实）、toolkit 原语。\n"
+    "\n"
+    "  【复杂控制？先想能不能塞进洞】多数“复杂”能靠【把单元定义得更丰富】化进两个洞、不必改控制流：\n"
+    "   批处理→read_items yield 一个批当单元；多阶段/先建索引→read_items 里先做第一阶段再 yield；\n"
+    "   配对/join→read_items yield 出一对；单元内生成→自检→重生→在 generate_records 内部循环。\n"
+    "  【逃生舱·仅当真表达不了时】全局去重/类别配平/“凑够均衡才停”这类**跨样本全局控制**，run_generator 的\n"
+    "   逐单元循环表达不了 → 你可【自己写 main 控制流】，但**务必用骨架这几个测过的零件**（保住桶1保证、别手写）：\n"
+    "     from autobots.harness import SchemaConformingWriter, stream_items, SkipLog\n"
+    "     writer=SchemaConformingWriter(out, schema); 自己的控制流里 writer.write(rec)（自动 schema 校验+拒脏）;\n"
+    "     用 stream_items 流式读、SkipLog 逐条容错、末尾 writer.close()+print(summary)。\n"
+    "  **默认走逐单元洞（方差最小）；只有逐单元真装不下才用逃生舱。**\n"
 )
