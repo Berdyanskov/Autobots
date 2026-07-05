@@ -25,11 +25,19 @@ from collections import Counter
 from pathlib import Path
 
 
-def stream_items(input_source, limit=None):
-    """流式读输入，yield (index, item)。复用 toolkit.stream_records（jsonl / json 数组通吃、
-    Decimal 安全、取前 N 即停）。大文件不炸内存。"""
+def default_read_items(input_source):
+    """【默认输入解析】jsonl / json 数组 → 逐条 yield item（复用 toolkit.stream_records，流式、Decimal 安全）。
+    覆盖【最常见】格式。parquet / csv / 图片目录 / 嵌套 json 等【其它格式】由 agent 写自己的 read_items 覆盖
+    （见 HARNESS_API）——因为"怎么解析这个输入"本身是任务专用的、不属于通用骨架。"""
     from ..toolkit import stream_records
-    for i, item in enumerate(stream_records(input_source, limit=limit)):
+    yield from stream_records(input_source, limit=None)
+
+
+def stream_items(input_source, limit=None):
+    """流式读输入 yield (index, item)（默认解析器的便捷包装，供洞内直接用）。"""
+    for i, item in enumerate(default_read_items(input_source)):
+        if limit is not None and i >= limit:
+            break
         yield i, item
 
 
@@ -106,13 +114,17 @@ def _load_schema(base_dir):
         return None
 
 
-def run_generator(generate_records, *, base_dir=None, argv=None) -> int:
-    """骨架 main。解析 --input/--output/--limit/--seed → 派生 schema → 流式读 →
-    逐条 SkipLog.guard 调 generate_records(item)→list[dict] → SchemaConformingWriter 校验写出 → 汇总。
+def run_generator(generate_records, *, read_items=None, base_dir=None, argv=None) -> int:
+    """骨架 main（通用控制流；输入解析与单元转换都是洞、可换）。
+    解析 --input/--output/--limit/--seed → 派生 schema → 【read_items 解析输入为单元流】 →
+    逐单元 SkipLog.guard 调 generate_records(item)→list[dict] → SchemaConformingWriter 校验写出 → 汇总。
 
-    - generate_records：agent 写的唯一洞函数。吃一条输入 item、返回 0 或多条【符合 target_schema】的输出记录。
-      抛异常 → 该条跳过 + 计数，不崩整批。
-    - --limit N = **产出目标**：流式读到写满 N 条【合格】输出即停（跳过的不算），不是"读 N 条输入"。
+    两个洞（都任务专用，由 agent 填；骨架只做通用胶水）：
+    - read_items(input_source)->可迭代单元：**怎么解析这个输入格式**。缺省 default_read_items（jsonl/json 数组）；
+      parquet/csv/图片目录/嵌套 json 由 agent 提供自己的 read_items 覆盖（懒迭代，配合 --limit 早停）。
+    - generate_records(item)->list[dict]：把一个单元变成 0+ 条【符合 target_schema】的输出。抛异常→该单元跳过+计数。
+
+    --limit N = **产出目标**：读到写满 N 条【合格】输出即停（跳过/被拒的不算），不是"读 N 条输入"。
     """
     from ..toolkit import SkipLog
     ap = argparse.ArgumentParser()
@@ -126,9 +138,10 @@ def run_generator(generate_records, *, base_dir=None, argv=None) -> int:
     schema = _load_schema(base_dir)
     writer = SchemaConformingWriter(args.output, schema)
     skip = SkipLog()
+    reader = read_items or default_read_items       # 输入解析洞：缺省 jsonl/json，agent 可覆盖
     target = args.limit
 
-    for _i, item in stream_items(args.input, limit=None):   # 不限输入条数；靠产出目标停
+    for item in reader(args.input):                 # 懒迭代；不限输入条数、靠产出目标停
         recs = skip.guard(generate_records, item) or []
         for rec in (recs if isinstance(recs, list) else [recs]):
             writer.write(rec)
@@ -142,18 +155,21 @@ def run_generator(generate_records, *, base_dir=None, argv=None) -> int:
     return writer.written
 
 
-# 注入 P2 prompt 的骨架契约（能力声明，非配方）：告诉 agent 只写 generate_records。
+# 注入 P2 prompt 的骨架契约（能力声明，非配方）：告诉 agent 只填洞。
 HARNESS_API = (
-    "【生成器骨架 autobots.harness——你【只写洞函数 generate_records】，不写 main/循环/读写/SkipLog/schema 校验】：\n"
+    "【生成器骨架 autobots.harness——你【只填洞函数】，不写 main/循环/写出/SkipLog/schema 校验/--limit】：\n"
     "  你的 generator.py 固定就这几行（照抄，别改）：\n"
     "    from pathlib import Path\n"
     "    from autobots.harness import run_generator\n"
-    "    from generate_records import generate_records\n"
+    "    import generate_records as _g\n"
     "    if __name__ == '__main__':\n"
-    "        run_generator(generate_records, base_dir=Path(__file__).parent)\n"
-    "  你【只写 generate_records.py】，实现一个函数：\n"
-    "    def generate_records(item: dict) -> list[dict]:\n"
-    "        '''item = 输入源的一条记录；返回 0 或多条【符合 target_schema】的输出记录。'''\n"
-    "  骨架已负责：流式读输入、--limit(=产出目标)、逐条 try/except 跳过并计数、按 target_schema 校验后写 JSONL、汇总。\n"
+    "        run_generator(_g.generate_records, read_items=getattr(_g, 'read_items', None),\n"
+    "                      base_dir=Path(__file__).parent)\n"
+    "  你【只写 generate_records.py】，实现【1 个必需函数 + 1 个可选函数】：\n"
+    "  ① 必需 def generate_records(item) -> list[dict]：把【一个输入单元】变成 0+ 条【符合 target_schema】的输出记录。\n"
+    "  ② 可选 def read_items(input_source)：**怎么解析这个输入格式**、yield 出一个个处理单元。\n"
+    "     —— 输入是 jsonl / json 数组时【不用写】(骨架默认逐条读)；输入是 parquet/csv/图片目录/嵌套 json 等时【才写它】，\n"
+    "        务必【懒迭代/流式 yield】(大文件不炸、配合 --limit 早停)。\n"
+    "  骨架已负责：认 --limit(=产出目标)、逐单元 try/except 跳过并计数、按 target_schema 校验后写 JSONL、随机种子、汇总。\n"
     "  **别自己写这些样板**。洞里按需调：llm_vlm/llm_text（语言）、autobots.solvers 的 detect 等（接地事实）、toolkit 原语。\n"
 )

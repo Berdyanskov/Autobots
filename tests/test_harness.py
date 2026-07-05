@@ -84,6 +84,26 @@ def test_no_schema_writes_all():
     assert n == 3
 
 
+def test_custom_read_items_for_other_formats():
+    # 输入不是 jsonl，而是"每行一个物件名"的纯文本 + 一个图目录 —— agent 用自己的 read_items 解析
+    d = _write_input(0)                                  # 复用：造 target_schema.json
+    src = Path(tempfile.mkdtemp())
+    (src / "objects.txt").write_text("cat\ndog\nbird\n", encoding="utf-8")
+
+    def read_items(input_source):                        # 任务专用输入解析洞
+        for line in Path(input_source).read_text().splitlines():
+            if line.strip():
+                yield {"name": line.strip()}
+
+    out = d / "out.jsonl"
+    n = run_generator(lambda it: [_rec(q=f"where is the {it['name']}")],
+                      read_items=read_items, base_dir=d,
+                      argv=["--input", str(src / "objects.txt"), "--output", str(out), "--limit", "100"])
+    assert n == 3                                        # 骨架控制流对【非 jsonl 输入】照样通用
+    qs = [json.loads(l)["messages"][0]["content"] for l in out.read_text().splitlines() if l.strip()]
+    assert qs == ["where is the cat", "where is the dog", "where is the bird"]
+
+
 def test_stream_items_indexes():
     d = Path(tempfile.mkdtemp())
     (d / "a.jsonl").write_text("\n".join(json.dumps({"x": i}) for i in range(5)), encoding="utf-8")
