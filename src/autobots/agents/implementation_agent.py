@@ -24,6 +24,8 @@ from ..core.agent_io import invoke_structured_agent
 from ..core.llm_config import get_model_for_agent
 from ..core.schemas import DesignOutput, ImplementationOutput
 from ..runtime import RUNTIME_CAPABILITIES
+from ..harness import HARNESS_API
+from ..recipes import RECIPES_API
 from .context_learning_agent import _harden_tools, make_tools
 
 AGENT_NAME = "implementation"
@@ -294,6 +296,30 @@ def _pick_entrypoint(declared: str, files: list[str]) -> str:
 # Agent 工具
 # ---------------------------------------------------------------------------
 
+# 框架固定的骨架入口（agent 禁改）：import 骨架 + agent 的洞 generate_records，run_generator 驱动。
+_GENERATOR_SKELETON = (
+    "# 框架固定骨架入口（勿改）。业务逻辑在 generate_records.py。\n"
+    "from pathlib import Path\n"
+    "from autobots.harness import run_generator\n"
+    "import generate_records as _g\n\n"
+    "if __name__ == '__main__':\n"
+    "    run_generator(_g.generate_records, read_items=getattr(_g, 'read_items', None),\n"
+    "                  base_dir=Path(__file__).parent)\n"
+)
+
+
+def write_harness_scaffold(generated_dir: str | Path, design: DesignOutput) -> None:
+    """写死骨架入口 generator.py + target_schema.json（框架管、agent 不碰）。agent 只填 generate_records.py。"""
+    import json as _json
+    gdir = Path(generated_dir)
+    gdir.mkdir(parents=True, exist_ok=True)
+    (gdir / "generator.py").write_text(_GENERATOR_SKELETON, encoding="utf-8")
+    schema = design.target_schema.json_schema or None
+    if schema:
+        (gdir / "target_schema.json").write_text(
+            _json.dumps(schema, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def make_impl_tools(generated_dir: str | Path, design: DesignOutput,
                     read_roots: list[str] | None, target_root: str | Path):
     """生成器代码读写 + 试跑反馈工具，全部限定在 generated/ 内（试跑跑在 Lang 环境）。"""
@@ -310,7 +336,12 @@ def make_impl_tools(generated_dir: str | Path, design: DesignOutput,
 
     @tool
     def write_code_file(rel_path: str, content: str) -> str:
-        """把【完整】文件内容写入 generated/<rel_path>（会自动建子目录，覆盖同名）。"""
+        """把【完整】文件内容写入 generated/<rel_path>。★你只写 generate_records.py（洞）；
+        generator.py 是框架管的固定骨架入口，禁改（写它会被拒）。"""
+        base = (rel_path[len("generated/"):] if rel_path.startswith("generated/") else rel_path).strip("/")
+        if base.lower() == "generator.py":
+            return ("拒绝：generator.py 是框架固定的骨架入口（已写好、禁改）。你【只写 generate_records.py】，"
+                    "实现 generate_records(item)->list[dict]（+可选 read_items）。骨架负责 main/循环/--limit/写出/schema校验。")
         p = _safe(rel_path)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
@@ -342,8 +373,11 @@ def make_impl_tools(generated_dir: str | Path, design: DesignOutput,
 
 
 IMPL_SYSTEM = (
-    "你是资深 Python 工程师，负责 P2 实现：把《生成器设计 spec》（在用户消息里）落地成"
-    "【可运行的数据生成器代码】，写到 generated/，入口 generator.py。整条流水线全自动、无人答疑。\n\n"
+    "你是资深 Python 工程师，负责 P2 实现。**生成器 = 框架固定骨架 + 你填的一个洞**："
+    "你【只写 generated/generate_records.py】一个文件——实现 `generate_records(item)->list[dict]`"
+    "（把一个输入单元变成 0+ 条符合 target_schema 的记录），输入非 jsonl 时另写可选 `read_items`。"
+    "**generator.py 是框架已写死的骨架入口，禁改**；main/循环/--limit/逐条容错/按 schema 校验写出/汇总都由骨架管，你别写这些样板。"
+    "整条流水线全自动、无人答疑。\n\n"
     "【铁律·忠实 spec】严格按 spec 的 target_schema 字段输出、按 generation_plan 各步实现，"
     "调模型用 spec『模型路由』里的路由名。**不要套用你熟悉的模板、不要臆造字段/任务**。\n"
     "【铁律·真调模型】生成器必须用 llm_vlm/llm_text 真正调模型来【合成】内容，"
@@ -368,17 +402,17 @@ IMPL_SYSTEM = (
     "【执行反馈工作流（必须照做）——这是你纠错的【主要手段】，报错/质检说什么就针对性改什么】\n"
     "  1) 先用 repo_tree / file_reader / dataset_sampler 看清【真实输入】：input_source 指向什么、真实结构/字段是什么，别臆测。"
     "（探查只用只读工具；不要把探索脚本写进 generated/——generated/ 只放最终生成器代码。）\n"
-    "  2) 用 write_code_file 写 generator.py（复杂时拆多文件 + 可选 run.sh 编排）。\n"
+    "  2) 用 write_code_file 写 **generate_records.py**（就这一个洞文件；generator.py 是框架骨架、禁改，写它会被拒）。\n"
     "  3) 用 run_smoke 真跑验证；**失败 / 产 0 条 / schema 不符 / 任何报错都要读懂并针对性改代码再跑**，直到 run_smoke PASS。\n"
     "  4) 改不动时把卡点写进 blocking_questions，别假装完成。\n\n"
     "【运行环境能力（严格遵守）】\n"
     f"{RUNTIME_CAPABILITIES}\n\n"
-    "入口约定：argparse 提供 --input（默认 = spec 的 runtime.input_source）、--output、--limit N；"
-    "输入读取要稳健、逐样本 try/except 不让整批崩、末尾打印写出条数；"
-    "**--limit N 是【产出目标】：流式读源、边生成边写，直到写满 N 条【合格产出】就停**"
-    "（源坏/成型失败的条不算数，跳过后继续读下一条补足 N；别一次性读完整个大文件/目录，会拖垮超时）。\n"
-    "复杂流程可拆多 .py + run.sh 编排（entrypoint 设 run.sh，转发 --input/--output/--limit；调 python 直接写 `python xxx.py`）。\n"
-    "【最终格式】生成器最终输出必须是 target_schema 格式（中间可用别的表示，最后一步组装回 target_schema 再写出）。\n"
+    f"{HARNESS_API}\n"
+    f"{RECIPES_API}\n"
+    "【你只写 generate_records.py】generate_records(item)->list[dict]：一个输入单元 → 0+ 条【符合 target_schema】的记录；"
+    "输入非 jsonl/json 数组时另写可选 read_items(input_source) 懒 yield 单元。骨架已管 main/--limit(产出目标)/"
+    "逐条 try-except 跳过并计数/按 target_schema 校验后写出/汇总——**这些样板一律别写**。"
+    "组装 target_schema 记录、把自由文本坐标规整成 [(x,y)] 等，**优先调 autobots.recipes 的算子**（见上），别自己写易错正则/拼装。\n"
     "完成后用中文总结写了哪些文件、入口、如何运行、关键 assumptions。"
 )
 
@@ -386,7 +420,8 @@ IMPL_SYSTEM = (
 def _impl_brief(design: DesignOutput) -> str:
     fields = [f"{f.name}:{f.type}" for f in design.target_schema.fields]
     return (
-        "请据下面《生成器设计 spec》实现生成器（写到 generated/generator.py），并跑通 run_smoke。\n\n"
+        "请据下面《生成器设计 spec》**只写 generated/generate_records.py**（洞：generate_records(item)[+可选 read_items]），"
+        "并跑通 run_smoke。generator.py 骨架已就位、禁改。\n\n"
         f"【必须严格输出的 target_schema 字段】{fields or '（spec 未列，按 spec 文字）'}\n"
         f"【输入 runtime.input_source】{design.runtime.input_source!r}\n\n"
         "=== 设计 spec ===\n" + design.to_spec_markdown()
@@ -408,9 +443,10 @@ def run_implementation(design: DesignOutput, target_project_root: str | Path = "
                        extra_read_roots: list[str] | None = None,
                        output_path: str | Path | None = None,
                        recursion_limit: int = 40) -> ImplementationOutput:
-    """跑一次 P2：执行反馈型 agent 写出生成器代码并迭代到 run_smoke 通过。"""
+    """跑一次 P2：执行反馈型 agent 只填洞 generate_records，迭代到 run_smoke 通过。"""
     gdir = Path(generated_dir)
     gdir.mkdir(parents=True, exist_ok=True)
+    write_harness_scaffold(gdir, design)   # 骨架入口 + target_schema.json 就位；agent 只写 generate_records.py
     root = Path(target_project_root).resolve()
     if model is None:
         model = get_model_for_agent(AGENT_NAME)
@@ -453,6 +489,7 @@ def run_repair(design: DesignOutput, target_project_root: str | Path, *,
                recursion_limit: int = 40) -> ImplementationOutput:
     """3.3：在【已有生成器代码】基础上，据质检报错执行反馈式地针对性修复（迭代到 run_smoke 仍通过）。"""
     gdir = Path(generated_dir)
+    write_harness_scaffold(gdir, design)   # 重申骨架入口 + schema（防复制来的目录缺/被动过）
     root = Path(target_project_root).resolve()
     if model is None:
         model = get_model_for_agent(AGENT_NAME)
