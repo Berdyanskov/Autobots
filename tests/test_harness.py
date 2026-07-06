@@ -74,6 +74,23 @@ def test_skips_exceptions_and_bad_schema():
                for l in out.read_text().splitlines() if l.strip())
 
 
+def test_scan_cap_stops_when_hole_produces_nothing():
+    # 洞条条产 0（如依赖缺/API错）→ 不该为凑 --limit 把整个大输入读到底(会超时)，扫到 max_dry(500)即停
+    d = Path(tempfile.mkdtemp())
+    (d / "in.jsonl").write_text("\n".join(json.dumps({"i": i}) for i in range(2000)), encoding="utf-8")
+    out = d / "out.jsonl"
+    calls = {"n": 0}
+
+    def broken(item):
+        calls["n"] += 1
+        return []                                    # 永远产不出
+
+    n = run_generator(broken, base_dir=d,
+                      argv=["--input", str(d / "in.jsonl"), "--output", str(out), "--limit", "50"])
+    assert n == 0
+    assert calls["n"] == 500                          # 停在 max_dry=500，没扫完 2000（否则会超时）
+
+
 def test_no_schema_writes_all():
     d = Path(tempfile.mkdtemp())
     (d / "in.jsonl").write_text("\n".join(json.dumps({"i": i}) for i in range(3)), encoding="utf-8")

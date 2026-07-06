@@ -145,12 +145,25 @@ def run_generator(generate_records, *, read_items=None, base_dir=None, argv=None
     skip = SkipLog()
     reader = read_items or default_read_items       # 输入解析洞：缺省 jsonl/json，agent 可覆盖
     target = args.limit
+    # 扫描上限：洞若【产不出】(如依赖缺/API 用错→条条跳)，别为凑 N 把整个大文件读到底→超时把诊断淹了。
+    # 连续 max_dry 条没产出即判"洞坏了"、及时停，让 SkipLog 原因浮出（比一个"超时"有用得多）。
+    max_dry = 500
+    max_scan = target * 200 if target else 200_000
+    scanned = dry = 0
 
-    for item in reader(args.input):                 # 懒迭代；不限输入条数、靠产出目标停
+    for item in reader(args.input):                 # 懒迭代
+        scanned += 1
+        before = writer.written
         recs = skip.guard(generate_records, item) or []
         for rec in (recs if isinstance(recs, list) else [recs]):
             writer.write(rec)
+        dry = 0 if writer.written > before else dry + 1
         if target and writer.written >= target:     # 产满 N 条合格输出即停
+            break
+        if dry >= max_dry or scanned >= max_scan:   # 产不出→提前停，别扫到超时
+            reason = f"连续{dry}条未产出" if dry >= max_dry else f"达扫描上限{max_scan}"
+            print(f"[harness] 提前停：扫 {scanned} 条仅产出 {writer.written} 条（{reason}）"
+                  "——生成逻辑可能坏了(依赖缺/API用错/全被跳)，见下方跳过原因。", file=sys.stderr)
             break
 
     writer.close()

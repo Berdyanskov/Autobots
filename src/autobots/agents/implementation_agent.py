@@ -206,6 +206,16 @@ def smoke_run_generator(design: DesignOutput, generated_dir: str | Path, entrypo
     extra_warn: list[str] = []
     from ..runtime.sandbox import ensure_env, read_requirements
     reqs = read_requirements(generated_dir)
+    # 自动补 solver 依赖：洞 import 了 autobots.solvers / torch / transformers 却漏声明 → 补上，
+    # 免得 agent 忘写 requirements 导致 import torch 失败、条条跳（refspatial7 的坑）。
+    try:
+        code = "\n".join(p.read_text(encoding="utf-8", errors="ignore")
+                         for p in Path(generated_dir).rglob("*.py") if "__pycache__" not in p.parts)
+        if any(s in code for s in ("autobots.solvers", "import torch", "from transformers", "import transformers")):
+            have = {r.split("==")[0].split(">")[0].strip().lower() for r in reqs}
+            reqs = list(reqs) + [d for d in ("torch", "transformers") if d not in have]
+    except Exception:  # noqa: BLE001
+        pass
     if reqs:
         try:
             info = ensure_env(reqs, log_dir=Path(generated_dir).parent)
