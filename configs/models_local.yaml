@@ -1,5 +1,5 @@
 # 本地小模型菜单（人策展 = 模式A，refine0702-solvers.md）。
-# 权重【不入仓库】：走 HF_HOME 大盘缓存（/inspire/hdd/.../sqgao/hf_cache），仓库只留这份指针+能力卡。
+# 权重【不入仓库】：走 HF_HOME 大盘缓存（见 configs/sandbox.yaml 的 env），仓库只留这份指针+能力卡。
 # P1 从菜单按【子问题任务标签 ↔ 卡片 task_tags 匹配】选型；菜单没有合适的 → 回退 VLM。
 # 新增模型 = 人预下载 + 在此加一张能力卡（+ 对应 kind 有 L1 适配器）。运行时【不实时下载/研究】。
 models:
