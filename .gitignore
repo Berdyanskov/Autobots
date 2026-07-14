@@ -23,6 +23,7 @@ data/
 runs/
 experiments/
 *.log
+aria2c_download_log_*.txt
 
 # 模型 / 缓存
 .cache/
